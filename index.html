@@ -837,6 +837,8 @@
 <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-database-compat.js"></script>
 <!-- SheetJS（管理者ダッシュボードのExcelレポート出力用） -->
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<!-- Chart.js（管理者ダッシュボードの支店別トレンド画面表示用） -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.4/chart.umd.min.js"></script>
 <script>
   // フォールバック：gstaticが読み込めなかった場合はjsDelivrから取得
   if (typeof firebase === 'undefined') {
@@ -1835,6 +1837,20 @@ function _deterministicUid(seed) {
     <button id="adminReportExportBtn" onclick="exportAdminMonthlyReport()" style="margin-left:auto;font-size:12px;padding:5px 14px;border:1px solid #16a34a;background:#f0fdf4;color:#15803d;border-radius:6px;cursor:pointer;white-space:nowrap;font-weight:700;">📥 月次レポート出力（Excel）</button>
   </div>
   <div style="flex:1;overflow-y:auto;padding:16px;">
+    <div style="margin-bottom:28px;">
+      <div style="display:flex;align-items:baseline;gap:8px;margin-bottom:10px;">
+        <div style="font-size:13px;font-weight:700;color:var(--text);">📈 支店別 推移（全期間）</div>
+        <div id="adminTrendPeriodLabel" style="font-size:11px;color:var(--muted);"></div>
+      </div>
+      <div style="background:#fff;border:1px solid var(--border);border-radius:8px;padding:14px;margin-bottom:14px;">
+        <div style="font-size:12px;font-weight:700;color:var(--text);margin-bottom:8px;">支店別 更新人数の推移</div>
+        <canvas id="adminTrendUpdatedChart" height="90"></canvas>
+      </div>
+      <div style="background:#fff;border:1px solid var(--border);border-radius:8px;padding:14px;">
+        <div style="font-size:12px;font-weight:700;color:var(--text);margin-bottom:8px;">支店別 一人当たり平日ログイン数の推移（土日祝を除く）</div>
+        <canvas id="adminTrendLoginChart" height="90"></canvas>
+      </div>
+    </div>
     <div style="font-size:13px;font-weight:700;color:var(--text);margin-bottom:8px;">担当者別 更新人数（今月、対象人物の重複なしカウント）</div>
     <div id="adminDashSummary" style="margin-bottom:24px;"></div>
     <div style="font-size:13px;font-weight:700;color:var(--text);margin-bottom:8px;">更新履歴（新しい順）</div>
@@ -6271,6 +6287,7 @@ function logActivity(personKey, personName, office, type, category) {
 // 管理者ダッシュボードを描画する
 async function renderAdminDashboard() {
   if (!isAdmin()) return;
+  renderAdminTrendCharts(); // 全期間の支店別推移グラフ（非同期・個別に描画）
   const sel = document.getElementById('adminDashMonthSelect');
   if (sel && sel.options.length === 0) {
     // 直近12ヶ月分を選択肢として用意
@@ -6483,7 +6500,196 @@ function _reportMonthLabel(mk) {
   return `${y}年${parseInt(m, 10)}月`;
 }
 
-// ローンチからの浸透状況を、支店・部署単位で直近3ヶ月分まとめてExcel出力する
+// ---------- 日本の祝日判定（1980〜2099年の近似式。振替休日・国民の休日を含む） ----------
+function _equinoxDay(year, isSpring) {
+  const base = isSpring ? 20.8431 : 23.2488;
+  return Math.floor(base + 0.242194 * (year - 1980)) - Math.floor((year - 1980) / 4);
+}
+function _nthWeekdayOfMonth(year, month, weekday, n) {
+  const firstWd = new Date(year, month - 1, 1).getDay();
+  return 1 + ((weekday - firstWd + 7) % 7) + (n - 1) * 7;
+}
+function _japanFixedHolidays(year) {
+  const list = [];
+  const add = (m, d, name) => list.push({ y: year, m, d, name });
+  add(1, 1, '元日');
+  add(1, _nthWeekdayOfMonth(year, 1, 1, 2), '成人の日');
+  add(2, 11, '建国記念の日');
+  if (year >= 2020) add(2, 23, '天皇誕生日');
+  add(3, _equinoxDay(year, true), '春分の日');
+  add(4, 29, '昭和の日');
+  add(5, 3, '憲法記念日');
+  add(5, 4, 'みどりの日');
+  add(5, 5, 'こどもの日');
+  add(7, _nthWeekdayOfMonth(year, 7, 1, 3), '海の日');
+  add(8, 11, '山の日');
+  add(9, _nthWeekdayOfMonth(year, 9, 1, 3), '敬老の日');
+  add(9, _equinoxDay(year, false), '秋分の日');
+  add(10, _nthWeekdayOfMonth(year, 10, 1, 2), 'スポーツの日');
+  add(11, 3, '文化の日');
+  add(11, 23, '勤労感謝の日');
+  return list;
+}
+window._japanHolidayCache = window._japanHolidayCache || {};
+function _japanHolidayMapForYear(year) {
+  if (window._japanHolidayCache[year]) return window._japanHolidayCache[year];
+  const list = _japanFixedHolidays(year)
+    .concat(_japanFixedHolidays(year - 1).filter(h => h.m === 12))
+    .concat(_japanFixedHolidays(year + 1).filter(h => h.m === 1));
+  const map = new Map();
+  list.forEach(h => { map.set(new Date(h.y, h.m - 1, h.d).toDateString(), h.name); });
+  // 振替休日：祝日が日曜の場合、直後の祝日でない日を振替休日とする
+  list.filter(h => new Date(h.y, h.m - 1, h.d).getDay() === 0).forEach(h => {
+    let dt = new Date(h.y, h.m - 1, h.d);
+    do { dt = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate() + 1); } while (map.has(dt.toDateString()));
+    map.set(dt.toDateString(), '振替休日');
+  });
+  // 国民の休日：前後を祝日に挟まれた、祝日でない平日
+  Array.from(map.keys()).map(k => new Date(k)).forEach(dt => {
+    const mid = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate() + 1);
+    const next = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate() + 2);
+    if (map.has(dt.toDateString()) && map.has(next.toDateString()) && !map.has(mid.toDateString()) && mid.getDay() !== 0 && mid.getDay() !== 6) {
+      map.set(mid.toDateString(), '国民の休日');
+    }
+  });
+  window._japanHolidayCache[year] = map;
+  return map;
+}
+function isJapanHoliday(date) {
+  return _japanHolidayMapForYear(date.getFullYear()).has(date.toDateString());
+}
+// 平日（土・日・日本の祝日のいずれでもない日）かどうか
+function isBusinessDay(date) {
+  const dow = date.getDay();
+  if (dow === 0 || dow === 6) return false;
+  return !isJapanHoliday(date);
+}
+
+// activityLog・loginLog・fgAuthUsersから、記録のある最初の月～当月までの
+// 支店・部署別の月次推移データを作成する（Excel出力・画面上のトレンドグラフ共通で使用）
+async function _computeBranchTrendData(forceRefresh) {
+  if (!forceRefresh && window._trendDataCache && (Date.now() - window._trendDataCache.ts) < 60000) {
+    return window._trendDataCache.data;
+  }
+  const [actAllSnap, loginSnap, usersSnap] = await Promise.all([
+    db.ref('activityLog').once('value'),
+    db.ref('loginLog').once('value'),
+    db.ref('fgAuthUsers').once('value')
+  ]);
+  const actAll = actAllSnap.val() || {};
+  const loginLog = loginSnap.val() || {};
+  const users = usersSnap.val() || {};
+
+  // 記録のある最初の月を特定（activityLogの月キー、loginLogの日付キーの両方から）
+  const now = new Date();
+  const currentMk = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
+  const foundMonths = Object.keys(actAll).slice();
+  Object.values(loginLog).forEach(days => Object.keys(days || {}).forEach(dk => { if (dk.length >= 7) foundMonths.push(dk.slice(0, 7)); }));
+  let minMk = currentMk;
+  foundMonths.forEach(mk => { if (mk < minMk) minMk = mk; });
+
+  const monthKeys = [];
+  let [y, m] = minMk.split('-').map(Number);
+  while (monthKeys.length < 37) {
+    const mk = y + '-' + String(m).padStart(2, '0');
+    monthKeys.push(mk);
+    if (mk === currentMk) break;
+    m += 1; if (m > 12) { m = 1; y += 1; }
+  }
+
+  const branchByAccount = {};
+  Object.entries(users).forEach(([id, rec]) => { branchByAccount[id] = _branchFromAffiliation(rec && rec.affiliation); });
+  const allBranches = Array.from(new Set(Object.values(branchByAccount))).sort((a, b) => a.localeCompare(b, 'ja'));
+  const accountsOfBranch = {};
+  allBranches.forEach(b => { accountsOfBranch[b] = []; });
+  Object.keys(users).forEach(id => { (accountsOfBranch[branchByAccount[id]] || (accountsOfBranch[branchByAccount[id]] = [])).push(id); });
+
+  const stats = {}; // stats[branch][monthKey] = { updated:Set(人物), bizLoginSum:平日ログイン日数の合計 }
+  const ensureBranch = (b) => {
+    if (stats[b]) return;
+    stats[b] = {};
+    monthKeys.forEach(mk => { stats[b][mk] = { updated: new Set(), bizLoginSum: 0 }; });
+    if (!allBranches.includes(b)) allBranches.push(b);
+    if (!accountsOfBranch[b]) accountsOfBranch[b] = [];
+  };
+  allBranches.forEach(ensureBranch);
+
+  monthKeys.forEach(mk => {
+    Object.values(actAll[mk] || {}).forEach(e => {
+      if (!e || !e.editorId) return;
+      const b = branchByAccount[e.editorId] || '（所属未登録）';
+      ensureBranch(b);
+      stats[b][mk].updated.add(e.personKey || e.personName);
+    });
+  });
+
+  // 一人当たり平日（土日祝を除く）ログイン日数
+  Object.keys(users).forEach(id => {
+    const b = branchByAccount[id] || '（所属未登録）';
+    ensureBranch(b);
+    Object.keys(loginLog[id] || {}).forEach(dk => {
+      const mk = dk.slice(0, 7);
+      if (!stats[b][mk]) return;
+      const dt = new Date(dk + 'T00:00:00');
+      if (isBusinessDay(dt)) stats[b][mk].bizLoginSum += 1;
+    });
+  });
+
+  const data = { monthKeys, allBranches, accountsOfBranch, stats, users, branchByAccount };
+  window._trendDataCache = { ts: Date.now(), data };
+  return data;
+}
+
+// 管理者ダッシュボードに、支店別の推移を折れ線グラフで表示する（画面上でのトレンド確認用）
+let _adminTrendChartUpdated = null;
+let _adminTrendChartLogin = null;
+async function renderAdminTrendCharts() {
+  if (!isAdmin() || typeof db === 'undefined' || typeof Chart === 'undefined') return;
+  const canvasU = document.getElementById('adminTrendUpdatedChart');
+  const canvasL = document.getElementById('adminTrendLoginChart');
+  if (!canvasU || !canvasL) return;
+  let data;
+  try { data = await _computeBranchTrendData(); } catch (e) { console.error(e); return; }
+  const { monthKeys, allBranches, accountsOfBranch, stats } = data;
+  const labels = monthKeys.map(_reportMonthLabel);
+  const periodEl = document.getElementById('adminTrendPeriodLabel');
+  if (periodEl) periodEl.textContent = labels.length ? `（${labels[0]}〜${labels[labels.length - 1]}）` : '';
+
+  const palette = ['#2563eb', '#dc2626', '#16a34a', '#d97706', '#7c3aed', '#0891b2', '#db2777', '#65a30d', '#ea580c', '#4f46e5', '#0d9488', '#be123c', '#9333ea', '#ca8a04', '#475569', '#0369a1'];
+  const colorOf = (i) => palette[i % palette.length];
+
+  const updatedDatasets = allBranches.map((b, i) => ({
+    label: b, data: monthKeys.map(mk => stats[b][mk].updated.size),
+    borderColor: colorOf(i), backgroundColor: colorOf(i), tension: 0.25, pointRadius: 3
+  }));
+  const loginDatasets = allBranches.map((b, i) => {
+    const n = (accountsOfBranch[b] || []).length || 1;
+    return {
+      label: b, data: monthKeys.map(mk => Math.round((stats[b][mk].bizLoginSum / n) * 10) / 10),
+      borderColor: colorOf(i), backgroundColor: colorOf(i), tension: 0.25, pointRadius: 3
+    };
+  });
+
+  const commonOptions = {
+    responsive: true,
+    interaction: { mode: 'index', intersect: false },
+    plugins: { legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 11 } } } },
+    scales: { y: { beginAtZero: true } }
+  };
+
+  if (_adminTrendChartUpdated) _adminTrendChartUpdated.destroy();
+  if (_adminTrendChartLogin) _adminTrendChartLogin.destroy();
+  _adminTrendChartUpdated = new Chart(canvasU.getContext('2d'), {
+    type: 'line', data: { labels, datasets: updatedDatasets },
+    options: { ...commonOptions, scales: { y: { beginAtZero: true, ticks: { precision: 0 } } } }
+  });
+  _adminTrendChartLogin = new Chart(canvasL.getContext('2d'), {
+    type: 'line', data: { labels, datasets: loginDatasets },
+    options: commonOptions
+  });
+}
+
+// ローンチ以降の浸透状況を、支店・部署単位の推移としてExcel出力する
 // （個人名は含めず、支店向けに配布しても問題ない集計レベルに留める）
 async function exportBranchAdoptionReport() {
   if (!isAdmin() || typeof db === 'undefined') return;
@@ -6495,127 +6701,57 @@ async function exportBranchAdoptionReport() {
   const origLabel = btn ? btn.textContent : '';
   if (btn) { btn.disabled = true; btn.textContent = '⏳ 生成中…'; }
   try {
-    // 直近3ヶ月（当月含む）のキーを作成
-    const now = new Date();
-    const monthKeys = [];
-    for (let i = 2; i >= 0; i--) {
-      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-      monthKeys.push(d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'));
-    }
-
-    const [actSnaps, loginSnap, usersSnap] = await Promise.all([
-      Promise.all(monthKeys.map(mk => db.ref('activityLog/' + mk).once('value'))),
-      db.ref('loginLog').once('value'),
-      db.ref('fgAuthUsers').once('value')
-    ]);
-    const loginLog = loginSnap.val() || {};
-    const users = usersSnap.val() || {};
-    const actByMonth = {};
-    monthKeys.forEach((mk, i) => { actByMonth[mk] = actSnaps[i].val() || {}; });
-
-    // アカウントID → 支店名
-    const branchByAccount = {};
-    Object.entries(users).forEach(([id, rec]) => {
-      branchByAccount[id] = _branchFromAffiliation(rec && rec.affiliation);
-    });
-    const allBranches = Array.from(new Set(Object.values(branchByAccount))).sort((a, b) => a.localeCompare(b, 'ja'));
-    const accountsOfBranch = {};
-    allBranches.forEach(b => { accountsOfBranch[b] = []; });
-    Object.keys(users).forEach(id => { (accountsOfBranch[branchByAccount[id]] || (accountsOfBranch[branchByAccount[id]] = [])).push(id); });
-
-    // 月×支店の集計：更新人数（支店内の重複なし人数）／ログイン利用者数／のべログイン日数
-    const stats = {}; // stats[branch][monthKey] = {updated:Set, activeLogins:0, totalLoginDays:0, memberCount}
-    allBranches.forEach(b => {
-      stats[b] = {};
-      monthKeys.forEach(mk => { stats[b][mk] = { updated: new Set(), activeLogins: 0, totalLoginDays: 0 }; });
-    });
-
-    monthKeys.forEach(mk => {
-      // 経歴・関係工事等の更新（担当者の所属ごとに、対象人物の重複なしカウント）
-      Object.values(actByMonth[mk]).forEach(e => {
-        if (!e || !e.editorId) return;
-        const b = branchByAccount[e.editorId] || '（所属未登録）';
-        if (!stats[b]) { stats[b] = {}; monthKeys.forEach(m2 => { stats[b][m2] = { updated: new Set(), activeLogins: 0, totalLoginDays: 0 }; }); allBranches.push(b); }
-        stats[b][mk].updated.add(e.personKey || e.personName);
-      });
-      // ログイン（アカウントごとの当月ログイン日数）
-      Object.keys(users).forEach(id => {
-        const b = branchByAccount[id] || '（所属未登録）';
-        const logDays = Object.keys(loginLog[id] || {}).filter(dk => dk.indexOf(mk + '-') === 0);
-        if (logDays.length > 0) {
-          stats[b][mk].activeLogins += 1;
-          stats[b][mk].totalLoginDays += logDays.length;
-        }
-      });
-    });
-
+    const { monthKeys, allBranches, accountsOfBranch, stats, users } = await _computeBranchTrendData(true);
     const latestMk = monthKeys[monthKeys.length - 1];
     const firstMk = monthKeys[0];
+    const totalAccounts = Object.keys(users).length;
 
     // ---------- サマリー ----------
-    const totalAccounts = Object.keys(users).length;
-    const activeLatestAccounts = Object.keys(users).filter(id => {
-      const logDays = Object.keys(loginLog[id] || {}).filter(dk => dk.indexOf(latestMk + '-') === 0);
-      return logDays.length > 0;
-    }).length;
-    const adoptionRateLatest = totalAccounts ? Math.round((activeLatestAccounts / totalAccounts) * 1000) / 10 : 0;
-    const activeFirstAccounts = Object.keys(users).filter(id => {
-      const logDays = Object.keys(loginLog[id] || {}).filter(dk => dk.indexOf(firstMk + '-') === 0);
-      return logDays.length > 0;
-    }).length;
-    const trendArrow = activeLatestAccounts > activeFirstAccounts ? '↑ 増加傾向'
-      : activeLatestAccounts < activeFirstAccounts ? '↓ 減少傾向' : '→ 横ばい';
+    const totalUpdatedLatest = allBranches.reduce((s, b) => s + stats[b][latestMk].updated.size, 0);
+    const totalUpdatedFirst = allBranches.reduce((s, b) => s + stats[b][firstMk].updated.size, 0);
+    const cumulativePeople = new Set();
+    monthKeys.forEach(mk => allBranches.forEach(b => stats[b][mk].updated.forEach(p => cumulativePeople.add(p))));
+    const trendArrow = totalUpdatedLatest > totalUpdatedFirst ? '↑ 増加傾向'
+      : totalUpdatedLatest < totalUpdatedFirst ? '↓ 減少傾向' : '→ 横ばい';
 
     const summaryRows = [
       { '項目': '集計対象期間', '値': monthKeys.map(_reportMonthLabel).join('〜') },
       { '項目': '登録アカウント数', '値': totalAccounts },
-      { '項目': `直近月（${_reportMonthLabel(latestMk)}）のログイン利用者数`, '値': activeLatestAccounts },
-      { '項目': '直近月の利用率（ログイン1回以上／登録アカウント数）', '値': adoptionRateLatest + '%' },
-      { '項目': `${_reportMonthLabel(firstMk)}→${_reportMonthLabel(latestMk)}の利用者数の推移`, '値': `${activeFirstAccounts}人 → ${activeLatestAccounts}人（${trendArrow}）` },
       { '項目': '集計対象支店・部署数', '値': allBranches.length },
-      { '項目': '※注記', '値': 'ログ計測開始前の月は実績0件として表示されます。利用者数は「当月1回以上ログインしたアカウント数」です。' }
+      { '項目': `全社の更新人数推移（${_reportMonthLabel(firstMk)}→${_reportMonthLabel(latestMk)}）`, '値': `${totalUpdatedFirst}人 → ${totalUpdatedLatest}人（${trendArrow}）` },
+      { '項目': '累計データ蓄積人数（期間中に一度でも経歴等が更新された、のべ重複なし人数）', '値': `${cumulativePeople.size}人` },
+      { '項目': '※注記', '値': 'ログ計測開始前の月は実績0件として表示されます。ログイン日数は土日・日本の祝日を除いた平日のみを対象に、支店内の登録人数で割った一人当たり平均値です。' }
     ];
 
-    // ---------- 支店別 月次推移 ----------
-    const trendRows = allBranches.map(b => {
+    // ---------- 支店別 月次推移（更新人数） ----------
+    const trendUpdatedRows = allBranches.map(b => {
       const row = { '支店・部署': b, '登録人数': (accountsOfBranch[b] || []).length };
-      monthKeys.forEach(mk => { row[`${_reportMonthLabel(mk)}_更新人数`] = stats[b][mk].updated.size; });
-      monthKeys.forEach(mk => { row[`${_reportMonthLabel(mk)}_ログイン利用者数`] = stats[b][mk].activeLogins; });
-      const firstVal = stats[b][firstMk].updated.size;
-      const lastVal = stats[b][latestMk].updated.size;
-      row['推移'] = lastVal > firstVal ? '↑' : lastVal < firstVal ? '↓' : '→';
+      monthKeys.forEach(mk => { row[_reportMonthLabel(mk)] = stats[b][mk].updated.size; });
+      row['推移'] = stats[b][latestMk].updated.size > stats[b][firstMk].updated.size ? '↑'
+        : stats[b][latestMk].updated.size < stats[b][firstMk].updated.size ? '↓' : '→';
       return row;
-    }).sort((a, b) => b[`${_reportMonthLabel(latestMk)}_更新人数`] - a[`${_reportMonthLabel(latestMk)}_更新人数`]);
+    }).sort((a, b) => b[_reportMonthLabel(latestMk)] - a[_reportMonthLabel(latestMk)]);
 
-    // ---------- 支店別 診断（直近月） ----------
-    const diagRows = allBranches.map(b => {
-      const s = stats[b][latestMk];
-      let status;
-      if (s.updated.size > 0) status = '✅ 活発に利用';
-      else if (s.activeLogins > 0) status = '👀 閲覧のみ（入力に至っていない）';
-      else status = '⚠️ 未浸透（利用なし）';
-      return {
-        '支店・部署': b,
-        '登録人数': (accountsOfBranch[b] || []).length,
-        [`${_reportMonthLabel(latestMk)}_ログイン利用者数`]: s.activeLogins,
-        [`${_reportMonthLabel(latestMk)}_更新人数`]: s.updated.size,
-        '診断': status
-      };
-    }).sort((a, b) => {
-      const order = { '⚠️ 未浸透（利用なし）': 0, '👀 閲覧のみ（入力に至っていない）': 1, '✅ 活発に利用': 2 };
-      return order[a['診断']] - order[b['診断']];
-    });
+    // ---------- 支店別 月次推移（一人当たり平日ログイン数） ----------
+    const trendLoginRows = allBranches.map(b => {
+      const n = (accountsOfBranch[b] || []).length || 1;
+      const row = { '支店・部署': b, '登録人数': (accountsOfBranch[b] || []).length };
+      monthKeys.forEach(mk => { row[_reportMonthLabel(mk)] = Math.round((stats[b][mk].bizLoginSum / n) * 10) / 10; });
+      row['推移'] = stats[b][latestMk].bizLoginSum > stats[b][firstMk].bizLoginSum ? '↑'
+        : stats[b][latestMk].bizLoginSum < stats[b][firstMk].bizLoginSum ? '↓' : '→';
+      return row;
+    }).sort((a, b) => b[_reportMonthLabel(latestMk)] - a[_reportMonthLabel(latestMk)]);
 
     // ---------- 所見（自動生成） ----------
     const notes = [];
-    const zeroAllMonths = allBranches.filter(b => monthKeys.every(mk => stats[b][mk].updated.size === 0 && stats[b][mk].activeLogins === 0));
-    const viewOnlyBranches = allBranches.filter(b => stats[b][latestMk].activeLogins > 0 && stats[b][latestMk].updated.size === 0);
+    const zeroAllMonths = allBranches.filter(b => monthKeys.every(mk => stats[b][mk].updated.size === 0 && stats[b][mk].bizLoginSum === 0));
     const growingBranches = allBranches.filter(b => stats[b][latestMk].updated.size > stats[b][firstMk].updated.size);
     const decliningBranches = allBranches.filter(b => stats[b][latestMk].updated.size < stats[b][firstMk].updated.size && stats[b][firstMk].updated.size > 0);
+    const neverUpdatedButLogin = allBranches.filter(b => monthKeys.every(mk => stats[b][mk].updated.size === 0) && monthKeys.some(mk => stats[b][mk].bizLoginSum > 0));
 
-    notes.push({ '所見': `直近月（${_reportMonthLabel(latestMk)}）の全社利用率は${adoptionRateLatest}%（${activeLatestAccounts}／${totalAccounts}アカウント）。` });
+    notes.push({ '所見': `全社の更新人数は${_reportMonthLabel(firstMk)}の${totalUpdatedFirst}人から${_reportMonthLabel(latestMk)}の${totalUpdatedLatest}人（${trendArrow}）。累計で${cumulativePeople.size}人分のデータが蓄積されている。` });
     if (zeroAllMonths.length) notes.push({ '所見': `集計期間中、ログイン・更新とも実績が確認できない支店・部署：${zeroAllMonths.join('、')}。周知・案内が届いているか確認が必要と考えられる。` });
-    if (viewOnlyBranches.length) notes.push({ '所見': `ログインはあるが今月の更新実績がない支店・部署：${viewOnlyBranches.join('、')}。入力方法の案内やハードルの見直しが有効な可能性がある。` });
+    if (neverUpdatedButLogin.length) notes.push({ '所見': `ログインはあるが期間中一度も更新実績がない支店・部署：${neverUpdatedButLogin.join('、')}。入力方法の案内やハードルの見直しが有効な可能性がある。` });
     if (growingBranches.length) notes.push({ '所見': `${_reportMonthLabel(firstMk)}と比べて更新人数が増えている支店・部署：${growingBranches.join('、')}。` });
     if (decliningBranches.length) notes.push({ '所見': `${_reportMonthLabel(firstMk)}と比べて更新人数が減っている支店・部署：${decliningBranches.join('、')}。` });
     notes.push({ '所見': '※上記は機械的な集計からの気づきの叩き台です。実際の報告・改善提案は各支店の事情も踏まえてご確認ください。' });
@@ -6623,16 +6759,16 @@ async function exportBranchAdoptionReport() {
     // ---------- Excel化 ----------
     const wb = XLSX.utils.book_new();
     const sSummary = XLSX.utils.json_to_sheet(summaryRows, { skipHeader: true });
-    sSummary['!cols'] = [{ wch: 44 }, { wch: 40 }];
+    sSummary['!cols'] = [{ wch: 48 }, { wch: 40 }];
     XLSX.utils.book_append_sheet(wb, sSummary, 'サマリー');
 
-    const sTrend = XLSX.utils.json_to_sheet(trendRows);
-    sTrend['!cols'] = [{ wch: 18 }, { wch: 10 }, ...monthKeys.flatMap(() => [{ wch: 14 }]), ...monthKeys.flatMap(() => [{ wch: 16 }]), { wch: 8 }];
-    XLSX.utils.book_append_sheet(wb, sTrend, '支店別月次推移');
+    const sTrendU = XLSX.utils.json_to_sheet(trendUpdatedRows);
+    sTrendU['!cols'] = [{ wch: 18 }, { wch: 10 }, ...monthKeys.map(() => ({ wch: 12 })), { wch: 8 }];
+    XLSX.utils.book_append_sheet(wb, sTrendU, '支店別推移（更新人数）');
 
-    const sDiag = XLSX.utils.json_to_sheet(diagRows);
-    sDiag['!cols'] = [{ wch: 18 }, { wch: 10 }, { wch: 18 }, { wch: 14 }, { wch: 26 }];
-    XLSX.utils.book_append_sheet(wb, sDiag, '支店別診断（直近月）');
+    const sTrendL = XLSX.utils.json_to_sheet(trendLoginRows);
+    sTrendL['!cols'] = [{ wch: 18 }, { wch: 10 }, ...monthKeys.map(() => ({ wch: 12 })), { wch: 8 }];
+    XLSX.utils.book_append_sheet(wb, sTrendL, '支店別推移（平日ログイン数_人当たり）');
 
     const sNotes = XLSX.utils.json_to_sheet(notes);
     sNotes['!cols'] = [{ wch: 90 }];
