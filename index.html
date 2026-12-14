@@ -1256,6 +1256,23 @@ function _deterministicUid(seed) {
   </div>
 </div>
 
+<!-- 支店別 推移（全期間）モーダル：担当者別・今月の表示とは別画面で、支店単位の推移を表で確認する -->
+<div id="branchTrendModal" style="display:none;position:fixed;top:0;left:0;right:0;bottom:0;z-index:9000;background:rgba(0,0,0,.5);align-items:center;justify-content:center;">
+  <div style="background:#fff;border-radius:12px;padding:28px;width:100%;max-width:1000px;max-height:85vh;overflow-y:auto;overflow-x:hidden;box-shadow:0 20px 60px rgba(0,0,0,.3);margin:16px;box-sizing:border-box;">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+      <h3 style="margin:0;font-size:16px;color:var(--text)">📈 支店別 推移（全期間）</h3>
+      <button onclick="closeBranchTrendModal()" style="background:none;border:none;font-size:20px;cursor:pointer;color:var(--muted)">✕</button>
+    </div>
+    <div id="branchTrendPeriodLabel" style="font-size:12px;color:var(--muted);margin-bottom:18px;"></div>
+
+    <div style="font-size:13px;font-weight:700;color:var(--text);margin-bottom:8px;">支店別 更新人数の推移</div>
+    <div id="branchTrendUpdatedTable" style="border:1px solid var(--border);border-radius:8px;overflow:auto;max-height:280px;margin-bottom:24px;"></div>
+
+    <div style="font-size:13px;font-weight:700;color:var(--text);margin-bottom:8px;">支店別 一人当たり平日ログイン数の推移（土日祝を除く）</div>
+    <div id="branchTrendLoginTable" style="border:1px solid var(--border);border-radius:8px;overflow:auto;max-height:280px;"></div>
+  </div>
+</div>
+
 <div id="authGate" style="display:flex;position:fixed;top:0;left:0;right:0;bottom:0;z-index:999999;background:linear-gradient(135deg,#1e3a5f 0%,#0f2647 100%);align-items:center;justify-content:center;">
   <div style="width:100%;max-width:360px;padding:40px 32px;background:#fff;border-radius:16px;box-shadow:0 20px 60px rgba(0,0,0,0.3);box-sizing:border-box;margin:16px;">
     <div style="text-align:center;margin-bottom:28px;">
@@ -1824,6 +1841,7 @@ function _deterministicUid(seed) {
     <div style="font-size:12px;color:var(--muted)">担当者ごとの情報更新状況（月次）</div>
     <div style="margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
       <button onclick="openLoginStatsModal()" style="font-size:12px;padding:5px 12px;border:1px solid var(--border);background:#f8fafc;color:var(--text);border-radius:6px;cursor:pointer;white-space:nowrap;">📊 ログイン・利用状況</button>
+      <button onclick="openBranchTrendModal()" style="font-size:12px;padding:5px 12px;border:1px solid var(--border);background:#f8fafc;color:var(--text);border-radius:6px;cursor:pointer;white-space:nowrap;">📈 支店別 推移（全期間）</button>
       <button id="branchAdoptionReportBtn" onclick="exportBranchAdoptionReport()" style="font-size:12px;padding:5px 14px;border:1px solid #2563eb;background:#eff6ff;color:#1d4ed8;border-radius:6px;cursor:pointer;white-space:nowrap;font-weight:700;">🏢 支店向け浸透状況レポート（Excel）</button>
     </div>
   </div>
@@ -1834,20 +1852,6 @@ function _deterministicUid(seed) {
     <button id="adminReportExportBtn" onclick="exportAdminMonthlyReport()" style="margin-left:auto;font-size:12px;padding:5px 14px;border:1px solid #16a34a;background:#f0fdf4;color:#15803d;border-radius:6px;cursor:pointer;white-space:nowrap;font-weight:700;">📥 月次レポート出力（Excel）</button>
   </div>
   <div style="flex:1;overflow-y:auto;padding:16px;">
-    <div style="margin-bottom:28px;">
-      <div style="display:flex;align-items:baseline;gap:8px;margin-bottom:10px;">
-        <div style="font-size:13px;font-weight:700;color:var(--text);">📈 支店別 推移（全期間）</div>
-        <div id="adminTrendPeriodLabel" style="font-size:11px;color:var(--muted);"></div>
-      </div>
-      <div style="background:#fff;border:1px solid var(--border);border-radius:8px;padding:14px;margin-bottom:14px;">
-        <div style="font-size:12px;font-weight:700;color:var(--text);margin-bottom:8px;">支店別 更新人数の推移</div>
-        <div id="adminTrendUpdatedChart"><div style="color:var(--muted);font-size:12px;">読み込み中…</div></div>
-      </div>
-      <div style="background:#fff;border:1px solid var(--border);border-radius:8px;padding:14px;">
-        <div style="font-size:12px;font-weight:700;color:var(--text);margin-bottom:8px;">支店別 一人当たり平日ログイン数の推移（土日祝を除く）</div>
-        <div id="adminTrendLoginChart"><div style="color:var(--muted);font-size:12px;">読み込み中…</div></div>
-      </div>
-    </div>
     <div style="font-size:13px;font-weight:700;color:var(--text);margin-bottom:8px;">担当者別 更新人数（今月、対象人物の重複なしカウント）</div>
     <div id="adminDashSummary" style="margin-bottom:24px;"></div>
     <div style="font-size:13px;font-weight:700;color:var(--text);margin-bottom:8px;">更新履歴（新しい順）</div>
@@ -6284,7 +6288,6 @@ function logActivity(personKey, personName, office, type, category) {
 // 管理者ダッシュボードを描画する
 async function renderAdminDashboard() {
   if (!isAdmin()) return;
-  renderAdminTrendCharts(); // 全期間の支店別推移グラフ（非同期・個別に描画）
   const sel = document.getElementById('adminDashMonthSelect');
   if (sel && sel.options.length === 0) {
     // 直近12ヶ月分を選択肢として用意
@@ -6637,92 +6640,80 @@ async function _computeBranchTrendData(forceRefresh) {
   return data;
 }
 
-// シンプルな複数系列の折れ線グラフをSVGで描画する（外部ライブラリに依存しない）
-function _svgLineChart(labels, series) {
-  const W = 900, H = 260, padL = 40, padR = 16, padT = 14, padB = 28;
-  const plotW = W - padL - padR, plotH = H - padT - padB;
-  let maxV = 0;
-  series.forEach(s => s.values.forEach(v => { if (v > maxV) maxV = v; }));
-  const magnitude = maxV > 0 ? Math.pow(10, Math.floor(Math.log10(maxV))) : 1;
-  const niceSteps = [1, 2, 2.5, 5, 10];
-  let niceMax = magnitude;
-  for (const st of niceSteps) { if (maxV <= st * magnitude) { niceMax = st * magnitude; break; } }
-  if (maxV === 0) niceMax = 1;
-  const xOf = (i) => padL + (labels.length > 1 ? i * (plotW / (labels.length - 1)) : plotW / 2);
-  const yOf = (v) => padT + plotH - (v / niceMax) * plotH;
+// _computeBranchTrendData()の結果から、「支店別月次推移（更新人数／一人当たり平日ログイン数）」の
+// 行データを作成する（画面表示用テーブル・Excel出力の両方で共通して使う）
+function _buildBranchTrendRows(data) {
+  const { monthKeys, allBranches, accountsOfBranch, stats } = data;
+  const latestMk = monthKeys[monthKeys.length - 1];
+  const firstMk = monthKeys[0];
 
-  let svg = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="width:100%;height:240px;display:block;">`;
-  const gridLines = 4;
-  for (let g = 0; g <= gridLines; g++) {
-    const v = niceMax * g / gridLines;
-    const y = yOf(v);
-    svg += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="#e5e7eb" stroke-width="1"/>`;
-    svg += `<text x="${padL - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end" font-size="10" fill="#94a3b8">${Math.round(v * 10) / 10}</text>`;
-  }
-  labels.forEach((lb, i) => {
-    svg += `<text x="${xOf(i).toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="10" fill="#64748b">${lb.replace(/^\d+年/, '')}</text>`;
-  });
-  series.forEach(s => {
-    const pts = s.values.map((v, i) => `${xOf(i).toFixed(1)},${yOf(v).toFixed(1)}`).join(' ');
-    svg += `<polyline points="${pts}" fill="none" stroke="${s.color}" stroke-width="2"/>`;
-    s.values.forEach((v, i) => {
-      svg += `<circle cx="${xOf(i).toFixed(1)}" cy="${yOf(v).toFixed(1)}" r="3" fill="${s.color}"><title>${s.name}：${v}</title></circle>`;
-    });
-  });
-  svg += `</svg>`;
-  return svg;
-}
-function _svgLegendHtml(series) {
-  return `<div style="display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:6px;">` +
-    series.map(s => `<div style="display:flex;align-items:center;gap:5px;font-size:11px;color:var(--text);white-space:nowrap;"><span style="width:10px;height:10px;border-radius:2px;background:${s.color};display:inline-block;flex-shrink:0;"></span>${s.name}</div>`).join('') +
-    `</div>`;
+  const trendUpdatedRows = allBranches.map(b => {
+    const row = { '支店・部署': b, '登録人数': (accountsOfBranch[b] || []).length };
+    monthKeys.forEach(mk => { row[_reportMonthLabel(mk)] = stats[b][mk].updated.size; });
+    row['推移'] = stats[b][latestMk].updated.size > stats[b][firstMk].updated.size ? '↑'
+      : stats[b][latestMk].updated.size < stats[b][firstMk].updated.size ? '↓' : '→';
+    return row;
+  }).sort((a, b) => b[_reportMonthLabel(latestMk)] - a[_reportMonthLabel(latestMk)]);
+
+  const trendLoginRows = allBranches.map(b => {
+    const n = (accountsOfBranch[b] || []).length || 1;
+    const row = { '支店・部署': b, '登録人数': (accountsOfBranch[b] || []).length };
+    monthKeys.forEach(mk => { row[_reportMonthLabel(mk)] = Math.round((stats[b][mk].bizLoginSum / n) * 10) / 10; });
+    row['推移'] = stats[b][latestMk].bizLoginSum > stats[b][firstMk].bizLoginSum ? '↑'
+      : stats[b][latestMk].bizLoginSum < stats[b][firstMk].bizLoginSum ? '↓' : '→';
+    return row;
+  }).sort((a, b) => b[_reportMonthLabel(latestMk)] - a[_reportMonthLabel(latestMk)]);
+
+  return { trendUpdatedRows, trendLoginRows, firstMk, latestMk };
 }
 
-// 管理者ダッシュボードに、支店別の推移を折れ線グラフ（SVG）で表示する（画面上でのトレンド確認用）
-async function renderAdminTrendCharts() {
+// 行オブジェクトの配列から、見出し付きのシンプルなHTMLテーブルを作成する
+function _htmlTableFromRows(rows, columns) {
+  const thead = `<tr>${columns.map(c => `<th style="position:sticky;top:0;background:#f8fafc;text-align:${c === '支店・部署' ? 'left' : 'right'};padding:6px 10px;font-size:11px;font-weight:700;color:var(--muted);border-bottom:1px solid var(--border);white-space:nowrap;">${c}</th>`).join('')}</tr>`;
+  const tbody = rows.map(r => `<tr>${columns.map(c => `<td style="padding:6px 10px;font-size:12px;text-align:${c === '支店・部署' ? 'left' : 'right'};border-bottom:1px solid var(--border);white-space:nowrap;${c === '支店・部署' ? 'font-weight:700;' : ''}">${r[c] !== undefined ? r[c] : ''}</td>`).join('')}</tr>`).join('');
+  return `<table style="border-collapse:collapse;font-family:inherit;min-width:100%;">${thead}${tbody}</table>`;
+}
+
+// 管理者ダッシュボードの「📈 支店別 推移（全期間）」モーダルを開く
+function openBranchTrendModal() {
+  if (!isAdmin()) return;
+  document.getElementById('branchTrendModal').style.display = 'flex';
+  renderBranchTrendTables();
+}
+function closeBranchTrendModal() {
+  document.getElementById('branchTrendModal').style.display = 'none';
+}
+async function renderBranchTrendTables() {
   if (!isAdmin() || typeof db === 'undefined') return;
-  const elU = document.getElementById('adminTrendUpdatedChart');
-  const elL = document.getElementById('adminTrendLoginChart');
+  const elU = document.getElementById('branchTrendUpdatedTable');
+  const elL = document.getElementById('branchTrendLoginTable');
   if (!elU || !elL) return;
+  elU.innerHTML = '<div style="color:var(--muted);font-size:12px;">読み込み中…</div>';
+  elL.innerHTML = '';
   let data;
   try {
     data = await _computeBranchTrendData();
   } catch (e) {
     console.error(e);
-    const errHtml = '<div style="color:#dc2626;font-size:12px;">グラフの読み込みに失敗しました</div>';
+    const errHtml = '<div style="color:#dc2626;font-size:12px;">データの読み込みに失敗しました</div>';
     elU.innerHTML = errHtml; elL.innerHTML = errHtml;
     return;
   }
-  const { monthKeys, allBranches, accountsOfBranch, stats } = data;
+  const { monthKeys } = data;
   const labels = monthKeys.map(_reportMonthLabel);
-  const periodEl = document.getElementById('adminTrendPeriodLabel');
+  const periodEl = document.getElementById('branchTrendPeriodLabel');
   if (periodEl) periodEl.textContent = labels.length ? `（${labels[0]}〜${labels[labels.length - 1]}）` : '';
 
-  if (!allBranches.length) {
+  if (!data.allBranches.length) {
     const noDataHtml = '<div style="color:var(--muted);font-size:12px;">表示できるデータがまだありません</div>';
     elU.innerHTML = noDataHtml; elL.innerHTML = noDataHtml;
     return;
   }
 
-  const palette = ['#2563eb', '#dc2626', '#16a34a', '#d97706', '#7c3aed', '#0891b2', '#db2777', '#65a30d', '#ea580c', '#4f46e5', '#0d9488', '#be123c', '#9333ea', '#ca8a04', '#475569', '#0369a1'];
-  const colorOf = (i) => palette[i % palette.length];
-
-  const seriesUpdated = allBranches.map((b, i) => ({
-    name: b, color: colorOf(i), values: monthKeys.map(mk => stats[b][mk].updated.size)
-  }));
-  const seriesLogin = allBranches.map((b, i) => {
-    const n = (accountsOfBranch[b] || []).length || 1;
-    return { name: b, color: colorOf(i), values: monthKeys.map(mk => Math.round((stats[b][mk].bizLoginSum / n) * 10) / 10) };
-  });
-
-  try {
-    elU.innerHTML = _svgLineChart(labels, seriesUpdated) + _svgLegendHtml(seriesUpdated);
-    elL.innerHTML = _svgLineChart(labels, seriesLogin) + _svgLegendHtml(seriesLogin);
-  } catch (e) {
-    console.error(e);
-    const errHtml = '<div style="color:#dc2626;font-size:12px;">グラフの描画に失敗しました</div>';
-    elU.innerHTML = errHtml; elL.innerHTML = errHtml;
-  }
+  const { trendUpdatedRows, trendLoginRows } = _buildBranchTrendRows(data);
+  const columns = ['支店・部署', '登録人数', ...labels, '推移'];
+  elU.innerHTML = _htmlTableFromRows(trendUpdatedRows, columns);
+  elL.innerHTML = _htmlTableFromRows(trendLoginRows, columns);
 }
 
 // ローンチ以降の浸透状況を、支店・部署単位の推移としてExcel出力する
@@ -6759,24 +6750,8 @@ async function exportBranchAdoptionReport() {
       { '項目': '※注記', '値': 'ログ計測開始前の月は実績0件として表示されます。ログイン日数は土日・日本の祝日を除いた平日のみを対象に、支店内の登録人数で割った一人当たり平均値です。' }
     ];
 
-    // ---------- 支店別 月次推移（更新人数） ----------
-    const trendUpdatedRows = allBranches.map(b => {
-      const row = { '支店・部署': b, '登録人数': (accountsOfBranch[b] || []).length };
-      monthKeys.forEach(mk => { row[_reportMonthLabel(mk)] = stats[b][mk].updated.size; });
-      row['推移'] = stats[b][latestMk].updated.size > stats[b][firstMk].updated.size ? '↑'
-        : stats[b][latestMk].updated.size < stats[b][firstMk].updated.size ? '↓' : '→';
-      return row;
-    }).sort((a, b) => b[_reportMonthLabel(latestMk)] - a[_reportMonthLabel(latestMk)]);
-
-    // ---------- 支店別 月次推移（一人当たり平日ログイン数） ----------
-    const trendLoginRows = allBranches.map(b => {
-      const n = (accountsOfBranch[b] || []).length || 1;
-      const row = { '支店・部署': b, '登録人数': (accountsOfBranch[b] || []).length };
-      monthKeys.forEach(mk => { row[_reportMonthLabel(mk)] = Math.round((stats[b][mk].bizLoginSum / n) * 10) / 10; });
-      row['推移'] = stats[b][latestMk].bizLoginSum > stats[b][firstMk].bizLoginSum ? '↑'
-        : stats[b][latestMk].bizLoginSum < stats[b][firstMk].bizLoginSum ? '↓' : '→';
-      return row;
-    }).sort((a, b) => b[_reportMonthLabel(latestMk)] - a[_reportMonthLabel(latestMk)]);
+    // ---------- 支店別 月次推移（更新人数／一人当たり平日ログイン数） ----------
+    const { trendUpdatedRows, trendLoginRows } = _buildBranchTrendRows({ monthKeys, allBranches, accountsOfBranch, stats });
 
     // ---------- 所見（自動生成） ----------
     const notes = [];
