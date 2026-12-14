@@ -1823,7 +1823,10 @@ function _deterministicUid(seed) {
   <div style="padding:8px 16px;background:#fff;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:12px;flex-shrink:0;flex-wrap:wrap;">
     <div style="font-size:14px;font-weight:700;color:var(--text)">🛠️ 管理者ダッシュボード</div>
     <div style="font-size:12px;color:var(--muted)">担当者ごとの情報更新状況（月次）</div>
-    <button onclick="openLoginStatsModal()" style="margin-left:auto;font-size:12px;padding:5px 12px;border:1px solid var(--border);background:#f8fafc;color:var(--text);border-radius:6px;cursor:pointer;white-space:nowrap;">📊 ログイン・利用状況</button>
+    <div style="margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+      <button onclick="openLoginStatsModal()" style="font-size:12px;padding:5px 12px;border:1px solid var(--border);background:#f8fafc;color:var(--text);border-radius:6px;cursor:pointer;white-space:nowrap;">📊 ログイン・利用状況</button>
+      <button id="branchAdoptionReportBtn" onclick="exportBranchAdoptionReport()" style="font-size:12px;padding:5px 14px;border:1px solid #2563eb;background:#eff6ff;color:#1d4ed8;border-radius:6px;cursor:pointer;white-space:nowrap;font-weight:700;">🏢 支店向け浸透状況レポート（Excel）</button>
+    </div>
   </div>
   <div style="padding:8px 16px;background:#f8fafc;border-bottom:1px solid var(--border);flex-shrink:0;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
     <label style="font-size:12px;color:var(--muted);">対象月：</label>
@@ -6459,6 +6462,183 @@ async function exportAdminMonthlyReport() {
     XLSX.utils.book_append_sheet(wb, detailSheet, '更新履歴詳細');
 
     XLSX.writeFile(wb, `管理者ダッシュボード_月次レポート_${monthKey}.xlsx`);
+  } catch (e) {
+    console.error(e);
+    alert('レポートの生成に失敗しました');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = origLabel; }
+  }
+}
+
+// 所属（affiliation）の自由入力文字列から「支店・部署名」を取り出す
+// （例："北海道営業所　所長" → "北海道営業所"、"企画推進室　積算T SGL" → "企画推進室"）
+// 先頭の空白区切りトークンを支店・部署名とみなす簡易ルール
+function _branchFromAffiliation(aff) {
+  if (!aff || !String(aff).trim()) return '（所属未登録）';
+  return String(aff).trim().split(/[\s　]+/)[0] || '（所属未登録）';
+}
+
+function _reportMonthLabel(mk) {
+  const [y, m] = mk.split('-');
+  return `${y}年${parseInt(m, 10)}月`;
+}
+
+// ローンチからの浸透状況を、支店・部署単位で直近3ヶ月分まとめてExcel出力する
+// （個人名は含めず、支店向けに配布しても問題ない集計レベルに留める）
+async function exportBranchAdoptionReport() {
+  if (!isAdmin() || typeof db === 'undefined') return;
+  if (typeof XLSX === 'undefined') {
+    alert('Excel出力用ライブラリの読み込みに失敗しました。通信環境をご確認のうえ、画面を再読み込みしてください。');
+    return;
+  }
+  const btn = document.getElementById('branchAdoptionReportBtn');
+  const origLabel = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = '⏳ 生成中…'; }
+  try {
+    // 直近3ヶ月（当月含む）のキーを作成
+    const now = new Date();
+    const monthKeys = [];
+    for (let i = 2; i >= 0; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      monthKeys.push(d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0'));
+    }
+
+    const [actSnaps, loginSnap, usersSnap] = await Promise.all([
+      Promise.all(monthKeys.map(mk => db.ref('activityLog/' + mk).once('value'))),
+      db.ref('loginLog').once('value'),
+      db.ref('fgAuthUsers').once('value')
+    ]);
+    const loginLog = loginSnap.val() || {};
+    const users = usersSnap.val() || {};
+    const actByMonth = {};
+    monthKeys.forEach((mk, i) => { actByMonth[mk] = actSnaps[i].val() || {}; });
+
+    // アカウントID → 支店名
+    const branchByAccount = {};
+    Object.entries(users).forEach(([id, rec]) => {
+      branchByAccount[id] = _branchFromAffiliation(rec && rec.affiliation);
+    });
+    const allBranches = Array.from(new Set(Object.values(branchByAccount))).sort((a, b) => a.localeCompare(b, 'ja'));
+    const accountsOfBranch = {};
+    allBranches.forEach(b => { accountsOfBranch[b] = []; });
+    Object.keys(users).forEach(id => { (accountsOfBranch[branchByAccount[id]] || (accountsOfBranch[branchByAccount[id]] = [])).push(id); });
+
+    // 月×支店の集計：更新人数（支店内の重複なし人数）／ログイン利用者数／のべログイン日数
+    const stats = {}; // stats[branch][monthKey] = {updated:Set, activeLogins:0, totalLoginDays:0, memberCount}
+    allBranches.forEach(b => {
+      stats[b] = {};
+      monthKeys.forEach(mk => { stats[b][mk] = { updated: new Set(), activeLogins: 0, totalLoginDays: 0 }; });
+    });
+
+    monthKeys.forEach(mk => {
+      // 経歴・関係工事等の更新（担当者の所属ごとに、対象人物の重複なしカウント）
+      Object.values(actByMonth[mk]).forEach(e => {
+        if (!e || !e.editorId) return;
+        const b = branchByAccount[e.editorId] || '（所属未登録）';
+        if (!stats[b]) { stats[b] = {}; monthKeys.forEach(m2 => { stats[b][m2] = { updated: new Set(), activeLogins: 0, totalLoginDays: 0 }; }); allBranches.push(b); }
+        stats[b][mk].updated.add(e.personKey || e.personName);
+      });
+      // ログイン（アカウントごとの当月ログイン日数）
+      Object.keys(users).forEach(id => {
+        const b = branchByAccount[id] || '（所属未登録）';
+        const logDays = Object.keys(loginLog[id] || {}).filter(dk => dk.indexOf(mk + '-') === 0);
+        if (logDays.length > 0) {
+          stats[b][mk].activeLogins += 1;
+          stats[b][mk].totalLoginDays += logDays.length;
+        }
+      });
+    });
+
+    const latestMk = monthKeys[monthKeys.length - 1];
+    const firstMk = monthKeys[0];
+
+    // ---------- サマリー ----------
+    const totalAccounts = Object.keys(users).length;
+    const activeLatestAccounts = Object.keys(users).filter(id => {
+      const logDays = Object.keys(loginLog[id] || {}).filter(dk => dk.indexOf(latestMk + '-') === 0);
+      return logDays.length > 0;
+    }).length;
+    const adoptionRateLatest = totalAccounts ? Math.round((activeLatestAccounts / totalAccounts) * 1000) / 10 : 0;
+    const activeFirstAccounts = Object.keys(users).filter(id => {
+      const logDays = Object.keys(loginLog[id] || {}).filter(dk => dk.indexOf(firstMk + '-') === 0);
+      return logDays.length > 0;
+    }).length;
+    const trendArrow = activeLatestAccounts > activeFirstAccounts ? '↑ 増加傾向'
+      : activeLatestAccounts < activeFirstAccounts ? '↓ 減少傾向' : '→ 横ばい';
+
+    const summaryRows = [
+      { '項目': '集計対象期間', '値': monthKeys.map(_reportMonthLabel).join('〜') },
+      { '項目': '登録アカウント数', '値': totalAccounts },
+      { '項目': `直近月（${_reportMonthLabel(latestMk)}）のログイン利用者数`, '値': activeLatestAccounts },
+      { '項目': '直近月の利用率（ログイン1回以上／登録アカウント数）', '値': adoptionRateLatest + '%' },
+      { '項目': `${_reportMonthLabel(firstMk)}→${_reportMonthLabel(latestMk)}の利用者数の推移`, '値': `${activeFirstAccounts}人 → ${activeLatestAccounts}人（${trendArrow}）` },
+      { '項目': '集計対象支店・部署数', '値': allBranches.length },
+      { '項目': '※注記', '値': 'ログ計測開始前の月は実績0件として表示されます。利用者数は「当月1回以上ログインしたアカウント数」です。' }
+    ];
+
+    // ---------- 支店別 月次推移 ----------
+    const trendRows = allBranches.map(b => {
+      const row = { '支店・部署': b, '登録人数': (accountsOfBranch[b] || []).length };
+      monthKeys.forEach(mk => { row[`${_reportMonthLabel(mk)}_更新人数`] = stats[b][mk].updated.size; });
+      monthKeys.forEach(mk => { row[`${_reportMonthLabel(mk)}_ログイン利用者数`] = stats[b][mk].activeLogins; });
+      const firstVal = stats[b][firstMk].updated.size;
+      const lastVal = stats[b][latestMk].updated.size;
+      row['推移'] = lastVal > firstVal ? '↑' : lastVal < firstVal ? '↓' : '→';
+      return row;
+    }).sort((a, b) => b[`${_reportMonthLabel(latestMk)}_更新人数`] - a[`${_reportMonthLabel(latestMk)}_更新人数`]);
+
+    // ---------- 支店別 診断（直近月） ----------
+    const diagRows = allBranches.map(b => {
+      const s = stats[b][latestMk];
+      let status;
+      if (s.updated.size > 0) status = '✅ 活発に利用';
+      else if (s.activeLogins > 0) status = '👀 閲覧のみ（入力に至っていない）';
+      else status = '⚠️ 未浸透（利用なし）';
+      return {
+        '支店・部署': b,
+        '登録人数': (accountsOfBranch[b] || []).length,
+        [`${_reportMonthLabel(latestMk)}_ログイン利用者数`]: s.activeLogins,
+        [`${_reportMonthLabel(latestMk)}_更新人数`]: s.updated.size,
+        '診断': status
+      };
+    }).sort((a, b) => {
+      const order = { '⚠️ 未浸透（利用なし）': 0, '👀 閲覧のみ（入力に至っていない）': 1, '✅ 活発に利用': 2 };
+      return order[a['診断']] - order[b['診断']];
+    });
+
+    // ---------- 所見（自動生成） ----------
+    const notes = [];
+    const zeroAllMonths = allBranches.filter(b => monthKeys.every(mk => stats[b][mk].updated.size === 0 && stats[b][mk].activeLogins === 0));
+    const viewOnlyBranches = allBranches.filter(b => stats[b][latestMk].activeLogins > 0 && stats[b][latestMk].updated.size === 0);
+    const growingBranches = allBranches.filter(b => stats[b][latestMk].updated.size > stats[b][firstMk].updated.size);
+    const decliningBranches = allBranches.filter(b => stats[b][latestMk].updated.size < stats[b][firstMk].updated.size && stats[b][firstMk].updated.size > 0);
+
+    notes.push({ '所見': `直近月（${_reportMonthLabel(latestMk)}）の全社利用率は${adoptionRateLatest}%（${activeLatestAccounts}／${totalAccounts}アカウント）。` });
+    if (zeroAllMonths.length) notes.push({ '所見': `集計期間中、ログイン・更新とも実績が確認できない支店・部署：${zeroAllMonths.join('、')}。周知・案内が届いているか確認が必要と考えられる。` });
+    if (viewOnlyBranches.length) notes.push({ '所見': `ログインはあるが今月の更新実績がない支店・部署：${viewOnlyBranches.join('、')}。入力方法の案内やハードルの見直しが有効な可能性がある。` });
+    if (growingBranches.length) notes.push({ '所見': `${_reportMonthLabel(firstMk)}と比べて更新人数が増えている支店・部署：${growingBranches.join('、')}。` });
+    if (decliningBranches.length) notes.push({ '所見': `${_reportMonthLabel(firstMk)}と比べて更新人数が減っている支店・部署：${decliningBranches.join('、')}。` });
+    notes.push({ '所見': '※上記は機械的な集計からの気づきの叩き台です。実際の報告・改善提案は各支店の事情も踏まえてご確認ください。' });
+
+    // ---------- Excel化 ----------
+    const wb = XLSX.utils.book_new();
+    const sSummary = XLSX.utils.json_to_sheet(summaryRows, { skipHeader: true });
+    sSummary['!cols'] = [{ wch: 44 }, { wch: 40 }];
+    XLSX.utils.book_append_sheet(wb, sSummary, 'サマリー');
+
+    const sTrend = XLSX.utils.json_to_sheet(trendRows);
+    sTrend['!cols'] = [{ wch: 18 }, { wch: 10 }, ...monthKeys.flatMap(() => [{ wch: 14 }]), ...monthKeys.flatMap(() => [{ wch: 16 }]), { wch: 8 }];
+    XLSX.utils.book_append_sheet(wb, sTrend, '支店別月次推移');
+
+    const sDiag = XLSX.utils.json_to_sheet(diagRows);
+    sDiag['!cols'] = [{ wch: 18 }, { wch: 10 }, { wch: 18 }, { wch: 14 }, { wch: 26 }];
+    XLSX.utils.book_append_sheet(wb, sDiag, '支店別診断（直近月）');
+
+    const sNotes = XLSX.utils.json_to_sheet(notes);
+    sNotes['!cols'] = [{ wch: 90 }];
+    XLSX.utils.book_append_sheet(wb, sNotes, '所見（自動生成）');
+
+    XLSX.writeFile(wb, `支店向け浸透状況レポート_${firstMk}〜${latestMk}.xlsx`);
   } catch (e) {
     console.error(e);
     alert('レポートの生成に失敗しました');
