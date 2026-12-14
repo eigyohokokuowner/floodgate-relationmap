@@ -6642,27 +6642,51 @@ async function _computeBranchTrendData(forceRefresh) {
 
 // _computeBranchTrendData()の結果から、「支店別月次推移（更新人数／一人当たり平日ログイン数）」の
 // 行データを作成する（画面表示用テーブル・Excel出力の両方で共通して使う）
+// 支店別推移テーブルの表示順（固定）。この一覧にない支店・部署（役員・顧問等の自由記述の所属）は
+// すべて末尾の「その他（取締役・顧問等）」に集約する。
+const BRANCH_GROUP_ORDER = ['北海道営業所', '東北支店', '東京支店', '北陸営業所', '東海支店', '関西支店', '中四国支店', '九州支店', 'その他（取締役・顧問等）'];
+function _branchDisplayGroup(branchName) {
+  return BRANCH_GROUP_ORDER.slice(0, -1).includes(branchName) ? branchName : 'その他（取締役・顧問等）';
+}
+
 function _buildBranchTrendRows(data) {
   const { monthKeys, allBranches, accountsOfBranch, stats } = data;
   const latestMk = monthKeys[monthKeys.length - 1];
   const firstMk = monthKeys[0];
 
-  const trendUpdatedRows = allBranches.map(b => {
-    const row = { '支店・部署': b, '登録人数': (accountsOfBranch[b] || []).length };
-    monthKeys.forEach(mk => { row[_reportMonthLabel(mk)] = stats[b][mk].updated.size; });
-    row['推移'] = stats[b][latestMk].updated.size > stats[b][firstMk].updated.size ? '↑'
-      : stats[b][latestMk].updated.size < stats[b][firstMk].updated.size ? '↓' : '→';
-    return row;
-  }).sort((a, b) => b[_reportMonthLabel(latestMk)] - a[_reportMonthLabel(latestMk)]);
+  // 実際の支店・部署名（所属の自由記述から抽出したもの）を、表示用の固定グループに集約する
+  const groupedAccounts = {};
+  const groupedStats = {};
+  BRANCH_GROUP_ORDER.forEach(g => {
+    groupedAccounts[g] = new Set();
+    groupedStats[g] = {};
+    monthKeys.forEach(mk => { groupedStats[g][mk] = { updated: new Set(), bizLoginSum: 0 }; });
+  });
+  allBranches.forEach(b => {
+    const g = _branchDisplayGroup(b);
+    (accountsOfBranch[b] || []).forEach(a => groupedAccounts[g].add(a));
+    monthKeys.forEach(mk => {
+      stats[b][mk].updated.forEach(p => groupedStats[g][mk].updated.add(p));
+      groupedStats[g][mk].bizLoginSum += stats[b][mk].bizLoginSum;
+    });
+  });
 
-  const trendLoginRows = allBranches.map(b => {
-    const n = (accountsOfBranch[b] || []).length || 1;
-    const row = { '支店・部署': b, '登録人数': (accountsOfBranch[b] || []).length };
-    monthKeys.forEach(mk => { row[_reportMonthLabel(mk)] = Math.round((stats[b][mk].bizLoginSum / n) * 10) / 10; });
-    row['推移'] = stats[b][latestMk].bizLoginSum > stats[b][firstMk].bizLoginSum ? '↑'
-      : stats[b][latestMk].bizLoginSum < stats[b][firstMk].bizLoginSum ? '↓' : '→';
+  const trendUpdatedRows = BRANCH_GROUP_ORDER.map(g => {
+    const row = { '支店・部署': g, 'ユーザー数': groupedAccounts[g].size };
+    monthKeys.forEach(mk => { row[_reportMonthLabel(mk)] = groupedStats[g][mk].updated.size; });
+    row['推移'] = groupedStats[g][latestMk].updated.size > groupedStats[g][firstMk].updated.size ? '↑'
+      : groupedStats[g][latestMk].updated.size < groupedStats[g][firstMk].updated.size ? '↓' : '→';
     return row;
-  }).sort((a, b) => b[_reportMonthLabel(latestMk)] - a[_reportMonthLabel(latestMk)]);
+  });
+
+  const trendLoginRows = BRANCH_GROUP_ORDER.map(g => {
+    const n = groupedAccounts[g].size || 1;
+    const row = { '支店・部署': g, 'ユーザー数': groupedAccounts[g].size };
+    monthKeys.forEach(mk => { row[_reportMonthLabel(mk)] = Math.round((groupedStats[g][mk].bizLoginSum / n) * 10) / 10; });
+    row['推移'] = groupedStats[g][latestMk].bizLoginSum > groupedStats[g][firstMk].bizLoginSum ? '↑'
+      : groupedStats[g][latestMk].bizLoginSum < groupedStats[g][firstMk].bizLoginSum ? '↓' : '→';
+    return row;
+  });
 
   return { trendUpdatedRows, trendLoginRows, firstMk, latestMk };
 }
@@ -6711,7 +6735,7 @@ async function renderBranchTrendTables() {
   }
 
   const { trendUpdatedRows, trendLoginRows } = _buildBranchTrendRows(data);
-  const columns = ['支店・部署', '登録人数', ...labels, '推移'];
+  const columns = ['支店・部署', 'ユーザー数', ...labels, '推移'];
   elU.innerHTML = _htmlTableFromRows(trendUpdatedRows, columns);
   elL.innerHTML = _htmlTableFromRows(trendLoginRows, columns);
 }
@@ -6747,7 +6771,7 @@ async function exportBranchAdoptionReport() {
       { '項目': '集計対象支店・部署数', '値': allBranches.length },
       { '項目': `全社の更新人数推移（${_reportMonthLabel(firstMk)}→${_reportMonthLabel(latestMk)}）`, '値': `${totalUpdatedFirst}人 → ${totalUpdatedLatest}人（${trendArrow}）` },
       { '項目': '累計データ蓄積人数（期間中に一度でも経歴等が更新された、のべ重複なし人数）', '値': `${cumulativePeople.size}人` },
-      { '項目': '※注記', '値': 'ログ計測開始前の月は実績0件として表示されます。ログイン日数は土日・日本の祝日を除いた平日のみを対象に、支店内の登録人数で割った一人当たり平均値です。' }
+      { '項目': '※注記', '値': 'ログ計測開始前の月は実績0件として表示されます。ログイン日数は土日・日本の祝日を除いた平日のみを対象に、支店内のユーザー数で割った一人当たり平均値です。' }
     ];
 
     // ---------- 支店別 月次推移（更新人数／一人当たり平日ログイン数） ----------
