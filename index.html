@@ -836,10 +836,7 @@
 <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-database-compat.js"></script>
 <!-- SheetJS（管理者ダッシュボードのExcelレポート出力用） -->
-<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
-<!-- Chart.js（管理者ダッシュボードの支店別トレンド画面表示用） -->
-<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.4/chart.umd.min.js"></script>
-<script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script><script>
   // フォールバック：gstaticが読み込めなかった場合はjsDelivrから取得
   if (typeof firebase === 'undefined') {
     document.write('<scr'+'ipt src="https://cdn.jsdelivr.net/npm/firebase@10.7.1/firebase-app-compat.js"><\/scr'+'ipt>');
@@ -1844,11 +1841,11 @@ function _deterministicUid(seed) {
       </div>
       <div style="background:#fff;border:1px solid var(--border);border-radius:8px;padding:14px;margin-bottom:14px;">
         <div style="font-size:12px;font-weight:700;color:var(--text);margin-bottom:8px;">支店別 更新人数の推移</div>
-        <canvas id="adminTrendUpdatedChart" height="90"></canvas>
+        <div id="adminTrendUpdatedChart"><div style="color:var(--muted);font-size:12px;">読み込み中…</div></div>
       </div>
       <div style="background:#fff;border:1px solid var(--border);border-radius:8px;padding:14px;">
         <div style="font-size:12px;font-weight:700;color:var(--text);margin-bottom:8px;">支店別 一人当たり平日ログイン数の推移（土日祝を除く）</div>
-        <canvas id="adminTrendLoginChart" height="90"></canvas>
+        <div id="adminTrendLoginChart"><div style="color:var(--muted);font-size:12px;">読み込み中…</div></div>
       </div>
     </div>
     <div style="font-size:13px;font-weight:700;color:var(--text);margin-bottom:8px;">担当者別 更新人数（今月、対象人物の重複なしカウント）</div>
@@ -6640,53 +6637,92 @@ async function _computeBranchTrendData(forceRefresh) {
   return data;
 }
 
-// 管理者ダッシュボードに、支店別の推移を折れ線グラフで表示する（画面上でのトレンド確認用）
-let _adminTrendChartUpdated = null;
-let _adminTrendChartLogin = null;
+// シンプルな複数系列の折れ線グラフをSVGで描画する（外部ライブラリに依存しない）
+function _svgLineChart(labels, series) {
+  const W = 900, H = 260, padL = 40, padR = 16, padT = 14, padB = 28;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+  let maxV = 0;
+  series.forEach(s => s.values.forEach(v => { if (v > maxV) maxV = v; }));
+  const magnitude = maxV > 0 ? Math.pow(10, Math.floor(Math.log10(maxV))) : 1;
+  const niceSteps = [1, 2, 2.5, 5, 10];
+  let niceMax = magnitude;
+  for (const st of niceSteps) { if (maxV <= st * magnitude) { niceMax = st * magnitude; break; } }
+  if (maxV === 0) niceMax = 1;
+  const xOf = (i) => padL + (labels.length > 1 ? i * (plotW / (labels.length - 1)) : plotW / 2);
+  const yOf = (v) => padT + plotH - (v / niceMax) * plotH;
+
+  let svg = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="width:100%;height:240px;display:block;">`;
+  const gridLines = 4;
+  for (let g = 0; g <= gridLines; g++) {
+    const v = niceMax * g / gridLines;
+    const y = yOf(v);
+    svg += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="#e5e7eb" stroke-width="1"/>`;
+    svg += `<text x="${padL - 6}" y="${(y + 3).toFixed(1)}" text-anchor="end" font-size="10" fill="#94a3b8">${Math.round(v * 10) / 10}</text>`;
+  }
+  labels.forEach((lb, i) => {
+    svg += `<text x="${xOf(i).toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="10" fill="#64748b">${lb.replace(/^\d+年/, '')}</text>`;
+  });
+  series.forEach(s => {
+    const pts = s.values.map((v, i) => `${xOf(i).toFixed(1)},${yOf(v).toFixed(1)}`).join(' ');
+    svg += `<polyline points="${pts}" fill="none" stroke="${s.color}" stroke-width="2"/>`;
+    s.values.forEach((v, i) => {
+      svg += `<circle cx="${xOf(i).toFixed(1)}" cy="${yOf(v).toFixed(1)}" r="3" fill="${s.color}"><title>${s.name}：${v}</title></circle>`;
+    });
+  });
+  svg += `</svg>`;
+  return svg;
+}
+function _svgLegendHtml(series) {
+  return `<div style="display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:6px;">` +
+    series.map(s => `<div style="display:flex;align-items:center;gap:5px;font-size:11px;color:var(--text);white-space:nowrap;"><span style="width:10px;height:10px;border-radius:2px;background:${s.color};display:inline-block;flex-shrink:0;"></span>${s.name}</div>`).join('') +
+    `</div>`;
+}
+
+// 管理者ダッシュボードに、支店別の推移を折れ線グラフ（SVG）で表示する（画面上でのトレンド確認用）
 async function renderAdminTrendCharts() {
-  if (!isAdmin() || typeof db === 'undefined' || typeof Chart === 'undefined') return;
-  const canvasU = document.getElementById('adminTrendUpdatedChart');
-  const canvasL = document.getElementById('adminTrendLoginChart');
-  if (!canvasU || !canvasL) return;
+  if (!isAdmin() || typeof db === 'undefined') return;
+  const elU = document.getElementById('adminTrendUpdatedChart');
+  const elL = document.getElementById('adminTrendLoginChart');
+  if (!elU || !elL) return;
   let data;
-  try { data = await _computeBranchTrendData(); } catch (e) { console.error(e); return; }
+  try {
+    data = await _computeBranchTrendData();
+  } catch (e) {
+    console.error(e);
+    const errHtml = '<div style="color:#dc2626;font-size:12px;">グラフの読み込みに失敗しました</div>';
+    elU.innerHTML = errHtml; elL.innerHTML = errHtml;
+    return;
+  }
   const { monthKeys, allBranches, accountsOfBranch, stats } = data;
   const labels = monthKeys.map(_reportMonthLabel);
   const periodEl = document.getElementById('adminTrendPeriodLabel');
   if (periodEl) periodEl.textContent = labels.length ? `（${labels[0]}〜${labels[labels.length - 1]}）` : '';
 
+  if (!allBranches.length) {
+    const noDataHtml = '<div style="color:var(--muted);font-size:12px;">表示できるデータがまだありません</div>';
+    elU.innerHTML = noDataHtml; elL.innerHTML = noDataHtml;
+    return;
+  }
+
   const palette = ['#2563eb', '#dc2626', '#16a34a', '#d97706', '#7c3aed', '#0891b2', '#db2777', '#65a30d', '#ea580c', '#4f46e5', '#0d9488', '#be123c', '#9333ea', '#ca8a04', '#475569', '#0369a1'];
   const colorOf = (i) => palette[i % palette.length];
 
-  const updatedDatasets = allBranches.map((b, i) => ({
-    label: b, data: monthKeys.map(mk => stats[b][mk].updated.size),
-    borderColor: colorOf(i), backgroundColor: colorOf(i), tension: 0.25, pointRadius: 3
+  const seriesUpdated = allBranches.map((b, i) => ({
+    name: b, color: colorOf(i), values: monthKeys.map(mk => stats[b][mk].updated.size)
   }));
-  const loginDatasets = allBranches.map((b, i) => {
+  const seriesLogin = allBranches.map((b, i) => {
     const n = (accountsOfBranch[b] || []).length || 1;
-    return {
-      label: b, data: monthKeys.map(mk => Math.round((stats[b][mk].bizLoginSum / n) * 10) / 10),
-      borderColor: colorOf(i), backgroundColor: colorOf(i), tension: 0.25, pointRadius: 3
-    };
+    return { name: b, color: colorOf(i), values: monthKeys.map(mk => Math.round((stats[b][mk].bizLoginSum / n) * 10) / 10) };
   });
 
-  const commonOptions = {
-    responsive: true,
-    interaction: { mode: 'index', intersect: false },
-    plugins: { legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 11 } } } },
-    scales: { y: { beginAtZero: true } }
-  };
-
-  if (_adminTrendChartUpdated) _adminTrendChartUpdated.destroy();
-  if (_adminTrendChartLogin) _adminTrendChartLogin.destroy();
-  _adminTrendChartUpdated = new Chart(canvasU.getContext('2d'), {
-    type: 'line', data: { labels, datasets: updatedDatasets },
-    options: { ...commonOptions, scales: { y: { beginAtZero: true, ticks: { precision: 0 } } } }
-  });
-  _adminTrendChartLogin = new Chart(canvasL.getContext('2d'), {
-    type: 'line', data: { labels, datasets: loginDatasets },
-    options: commonOptions
-  });
+  try {
+    elU.innerHTML = _svgLineChart(labels, seriesUpdated) + _svgLegendHtml(seriesUpdated);
+    elL.innerHTML = _svgLineChart(labels, seriesLogin) + _svgLegendHtml(seriesLogin);
+  } catch (e) {
+    console.error(e);
+    const errHtml = '<div style="color:#dc2626;font-size:12px;">グラフの描画に失敗しました</div>';
+    elU.innerHTML = errHtml; elL.innerHTML = errHtml;
+  }
 }
 
 // ローンチ以降の浸透状況を、支店・部署単位の推移としてExcel出力する
