@@ -6646,7 +6646,7 @@ async function _computeBranchTrendData(forceRefresh) {
 // 行データを作成する（画面表示用テーブル・Excel出力の両方で共通して使う）
 // 支店別推移テーブルの表示順（固定）。この一覧にない支店・部署（役員・顧問等の自由記述の所属）は
 // すべて末尾の「その他（取締役・顧問等）」に集約する。
-const BRANCH_GROUP_ORDER = ['北海道営業所', '東北支店', '東京支店', '北陸営業所', '東海支店', '関西支店', '中四国支店', '九州支店', '企画推進室', 'その他（取締役・顧問等）'];
+const BRANCH_GROUP_ORDER = ['北海道営業所', '東北支店', '東京支店', '北陸営業所', '中部支店', '関西支店', '中四国支店', '九州支店', '企画推進室', 'その他（取締役・顧問等）'];
 function _branchDisplayGroup(branchName) {
   return BRANCH_GROUP_ORDER.slice(0, -1).includes(branchName) ? branchName : 'その他（取締役・顧問等）';
 }
