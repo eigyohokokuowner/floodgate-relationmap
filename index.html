@@ -466,7 +466,13 @@
   .history-editor { display: none; margin-top: 8px; }
   .history-editor.open { display: block; }
   .editor-header-wrap { overflow-x: auto; }
-  .editor-header,.editor-row { display: grid; grid-template-columns: 16px 80px 80px 1.5fr 1.1fr 1.3fr 46px; gap: 6px; margin-bottom: 5px; align-items: center; min-width: 500px; }
+  .editor-header,.editor-row { display: grid; grid-template-columns: 16px 134px 80px 1.5fr 1.1fr 1.3fr 46px; gap: 6px; margin-bottom: 5px; align-items: center; min-width: 560px; }
+  .dept-group-hdr { grid-column: 1 / -1; display: flex; align-items: baseline; gap: 8px; margin-top: 6px; padding: 4px 10px; font-size: 12px; font-weight: 700; color: var(--accent-dark); background: var(--accent-light); border-left: 3px solid var(--accent); border-radius: 3px; }
+  .dept-group-hdr:first-child { margin-top: 0; }
+  .dept-group-count { font-size: 11px; font-weight: 600; color: var(--muted); }
+  .editor-row .start-wrap { display: flex; gap: 3px; min-width: 0; }
+  .editor-row .start-wrap .sel-start { flex: 1; min-width: 0; }
+  .editor-row .start-wrap .sel-start-month { flex: none; width: 48px; padding-left: 3px; padding-right: 2px; }
   .editor-header span { font-size: 9px; color: var(--muted); font-weight: 700; text-transform: uppercase; letter-spacing: .06em; }
   .editor-row select,.editor-row input { font-size: 12px; font-family: inherit; padding: 5px 6px; border: 1px solid var(--border); border-radius: 4px; background: #fff; color: var(--text); width: 100%; outline: none; }
   .editor-row select:focus,.editor-row input:focus { border-color: var(--accent); }
@@ -1920,6 +1926,10 @@ function genYearOptions(isEnd=false) {
 }
 const YEAR_OPTIONS = genYearOptions(false);
 const YEAR_OPTIONS_END = genYearOptions(true);
+// 着任月（任意）の選択肢。年コード（R7など）はその年の4月着任を基準にした暦年なので、月はそのまま1〜12月。
+// 未選択（空）は従来どおり4月着任として扱う
+const START_MONTH_OPTIONS = '<option value="">月</option>' +
+  [1,2,3,4,5,6,7,8,9,10,11,12].map(m => `<option value="${m}">${m}月</option>`).join('');
 
 
 function toggleOrg(id) { document.getElementById(id).classList.toggle('collapsed'); }
@@ -3193,6 +3203,72 @@ function _buildMovedInIndex() {
   return index;
 }
 
+// ===== 建設部（開発建設部など）は、同じ所属課の人をまとめ、課ごとの見出しを付けて表示する =====
+// 並びは、既存の「年度→職位」順で並んだカードの"初出順"をそのまま使う
+// （＝各課で最も上位の人がいる課が上に来る。課内の並びも従来どおり）。
+function _isDeptGroupedOffice(officeName) { return /建設部$/.test((officeName || '').trim()); }
+function _cardDeptText(card) { return (card.querySelector('.staff-dept')?.textContent || '').replace(/[\s　]+/g, ' ').trim(); }
+function _isCardShown(card) { return !card.classList.contains('hidden') && card.style.display !== 'none'; }
+function _makeDeptHdr(key) {
+  const h = document.createElement('div');
+  h.className = 'dept-group-hdr';
+  h.dataset.deptKey = key;
+  h.innerHTML = '<span class="dept-group-name"></span><span class="dept-group-count"></span>';
+  h.querySelector('.dept-group-name').textContent = key || '（課の記載なし）';
+  return h;
+}
+// 1つのstaff-gridを課ごとに並べ直す。何度呼んでも結果が変わらない（冪等）ように、
+// 既に正しい並びなら何も動かさない。
+function regroupDeptInGrid(grid, officeName) {
+  if (!grid) return;
+  const name = officeName || grid.closest('.office-section')?.querySelector('.office-name')?.textContent;
+  if (!_isDeptGroupedOffice(name)) return;
+  const kids = Array.from(grid.children);
+  const cards = kids.filter(el => el.classList.contains('staff-card'));
+  const tail = kids.filter(el => !el.classList.contains('staff-card') && !el.classList.contains('dept-group-hdr'));
+  const oldHdrs = new Map();
+  kids.forEach(el => { if (el.classList.contains('dept-group-hdr')) oldHdrs.set(el.dataset.deptKey, el); });
+
+  const order = [];
+  const groups = new Map();
+  cards.forEach(c => {
+    const k = _cardDeptText(c);
+    if (!groups.has(k)) { groups.set(k, []); order.push(k); }
+    groups.get(k).push(c);
+  });
+
+  const desired = [];
+  if (!order.some(k => k !== '')) {
+    // 課の情報が1人も無い事務所は、見出しを付けず従来どおりの表示にする
+    desired.push(...cards);
+  } else {
+    order.forEach(k => {
+      const hdr = oldHdrs.get(k) || _makeDeptHdr(k);
+      const shown = groups.get(k).filter(_isCardShown).length;
+      hdr.querySelector('.dept-group-count').textContent = shown + '名';
+      hdr.style.display = shown ? '' : 'none';
+      desired.push(hdr, ...groups.get(k));
+    });
+  }
+  desired.push(...tail);
+
+  oldHdrs.forEach(h => { if (!desired.includes(h)) h.remove(); }); // 不要になった見出し（課が無くなった等）
+  const cur = Array.from(grid.children);
+  const same = desired.length === cur.length && desired.every((el, i) => el === cur[i]);
+  if (!same) desired.forEach(el => grid.appendChild(el));
+}
+function regroupAllDeptSections() {
+  document.querySelectorAll('.office-section').forEach(sec => {
+    const name = sec.querySelector('.office-name')?.textContent?.trim();
+    if (_isDeptGroupedOffice(name)) regroupDeptInGrid(sec.querySelector('.staff-grid'), name);
+  });
+}
+var _deptRegroupTimer = null; // varにして、読み込み順に関係なく参照できるようにする
+function scheduleRegroupDeptSections() { // 短時間に何度も呼ばれても1回にまとめる
+  if (_deptRegroupTimer) return;
+  _deptRegroupTimer = setTimeout(() => { _deptRegroupTimer = null; regroupAllDeptSections(); }, 0);
+}
+
 function buildSection(officeName, people, sectionId, orgClass) {
   const isMain = officeName==='本局（中国）' || officeName==='本局（四国）';
   const isCompany = officeName === '会社関係';
@@ -3340,6 +3416,7 @@ function buildSection(officeName, people, sectionId, orgClass) {
     const ph = sec.querySelector('.placeholder-grid');
     if(ph) ph.remove();
   }
+  regroupDeptInGrid(body, officeName); // 建設部のみ：課ごとの見出しを付けて並べる
   return sec;
 }
 
@@ -3489,7 +3566,7 @@ function buildCard(person, orgClass, sectionId, idx) {
             value="${(()=>{try{const e=profileGet('edu', person.name, person.uid||'');if(e)return JSON.parse(e).dept||'';return '';}catch(e){return ''}})()}">
         </div>
         <div class="editor-header-wrap">
-          <div class="editor-header"><span></span><span>着任</span><span>離任</span><span>事務所</span><span>所属課</span><span>役職</span><span></span></div>
+          <div class="editor-header"><span></span><span>着任（月は任意）</span><span>離任</span><span>事務所</span><span>所属課</span><span>役職</span><span></span></div>
           <div class="editor-rows" id="erows-${cardId}"></div>
         </div>
         <div class="editor-actions">
@@ -3563,7 +3640,10 @@ function renderTimeline(history) {
   return rev.map((h,i)=>{
     // 着任ラベル
     const _dispYear = y => y === 'R1' ? 'H31' : y;
-    const startLabel = (h.year && h.year !== '未特定') ? _dispYear(h.year) + '年4月〜' : '<span style="color:#dc2626;font-weight:600;">未特定</span>〜';
+    // 着任月（任意）。未入力は従来どおり4月
+    const _sm = parseInt(h.startMonth, 10);
+    const _hasSm = _sm >= 1 && _sm <= 12 && /^[RH]\d+$/.test(h.year || '');
+    const startLabel = (h.year && h.year !== '未特定') ? _dispYear(h.year) + '年' + (_hasSm ? _sm : 4) + '月〜' : '<span style="color:#dc2626;font-weight:600;">未特定</span>〜';
 
     // 離任ラベル
     let periodEndStr = '';
@@ -3784,7 +3864,10 @@ function addEditorRow(cardId,data,e,insertAfterEl) {
   row.style.cursor = 'default';
   row.innerHTML=`
     <span class="drag-handle" title="ドラッグして並び替え" style="cursor:grab;color:#cbd5e1;font-size:12px;user-select:none;text-align:center;">⠿</span>
-    <select class="sel-start">${YEAR_OPTIONS}</select>
+    <div class="start-wrap">
+      <select class="sel-start">${YEAR_OPTIONS}</select>
+      <select class="sel-start-month" title="着任月（任意）。未選択の場合は4月着任として扱います">${START_MONTH_OPTIONS}</select>
+    </div>
     <select class="sel-end">${YEAR_OPTIONS_END}</select>
     <div style="position:relative;">
       <input type="text" class="office-input" placeholder="事務所名" list="officeNameOptions" autocomplete="off" value="${(data?.office||'')}" oninput="checkOfficeNameKnown(this)" style="padding-right:20px;box-sizing:border-box;">
@@ -3797,6 +3880,7 @@ function addEditorRow(cardId,data,e,insertAfterEl) {
       <button onclick="addEditorRow('${cardId}',null,event,this.closest('.editor-row'))" style="width:18px;height:18px;border:none;background:#dbeafe;border-radius:3px;color:#3b82f6;cursor:pointer;font-size:13px;line-height:1;padding:0;display:flex;align-items:center;justify-content:center;" title="この行の下に追加">＋</button>
     </div>`;
   row.querySelector('.sel-start').value = data?.year ?? '未特定';
+  row.querySelector('.sel-start-month').value = data?.startMonth ? String(data.startMonth) : '';
   row.querySelector('.sel-end').value = data?.endYear || '未特定';
   checkOfficeNameKnown(row.querySelector('.office-input')); // 既存データ読み込み時にも表記ゆれ等をその場で表示
   _setupRowDrag(row);
@@ -3819,13 +3903,17 @@ function saveHistory(cardId,e) {
     const [inOffice,inDept,inRole]=row.querySelectorAll('input');
     const office=inOffice.value.trim();
     if(!office) return;
-    history.push({
+    const entry = {
       year: selStart ? selStart.value : row.querySelector('select')?.value || '',
       endYear: selEnd ? selEnd.value : '現在',
       office,
       dept: inDept.value.trim(),
       role: inRole.value.trim()
-    });
+    };
+    // 着任月（任意）。年度（R◯/H◯）が選ばれていて、月が選択されている場合のみ保存する
+    const _sm = parseInt(row.querySelector('.sel-start-month')?.value, 10);
+    if (/^[RH]\d+$/.test(entry.year) && _sm >= 1 && _sm <= 12) entry.startMonth = _sm;
+    history.push(entry);
   });
   // 表示は新→古順（prependで先頭に積まれている）なので、reverseして古→新順で保存
   // ソートは行わない（未特定エントリの位置をユーザーが指定した通りに保持するため）
@@ -4006,8 +4094,20 @@ function applyHistoryToCardDOM(card, history, opts) {
       roleEl.innerHTML = `${role} <span class="${badgeClass}">${_savedBadgeLabel}</span>`;
       roleEl.style.color = '';
     }
-    const deptEl = card.querySelector('.staff-dept');
-    if (deptEl) deptEl.textContent = dept;
+    let deptEl = card.querySelector('.staff-dept');
+    if (deptEl) {
+      deptEl.textContent = dept;
+    } else if (dept) {
+      // 作成時に所属課が空だったカードには.staff-deptが無いため、課が入力された時点で追加する
+      // （建設部の「課ごとの表示」でこの課を読み取るため）
+      const _roleRowEl = card.querySelector('.staff-role-row');
+      if (_roleRowEl) {
+        deptEl = document.createElement('div');
+        deptEl.className = 'staff-dept';
+        deptEl.textContent = dept;
+        _roleRowEl.after(deptEl);
+      }
+    }
   }
 
   // Move card to new office section if latest office changed
@@ -4077,6 +4177,8 @@ function applyHistoryToCardDOM(card, history, opts) {
   // 辞任フラグをカードのdata属性に記録（histGetが使えない環境でも退職セクションで検出できるよう）
   const _retiredFlag = history.some(h => h.year === '辞任');
   card.dataset.retired = _retiredFlag ? '1' : '';
+  // 所属課の変更・事務所の移動があった場合に、建設部の課ごとの表示を整え直す
+  scheduleRegroupDeptSections();
 }
 
 // historiesのFirebaseキー（'uid_XXXX'、または「orgクラス|氏名」、稀に氏名のみ）から、
@@ -4557,6 +4659,7 @@ function setupSearch() {
       const fullname=(card.dataset.fullname||card.dataset.name||'').toLowerCase(); const hit=!q||fullname.includes(q)||card.dataset.role?.toLowerCase().includes(q)||card.dataset.dept?.toLowerCase().includes(q);
       card.classList.toggle('hidden',!hit);
     });
+    scheduleRegroupDeptSections(); // 建設部：該当者のいない課の見出しを隠す／人数を更新
     document.querySelectorAll('.office-section').forEach(sec=>{
       if(!q){sec.style.display='';return;}
       const grid=sec.querySelector('.staff-grid');
@@ -4946,6 +5049,7 @@ function submitAddMember() {
     const addBtn = grid.querySelector('.add-member-btn');
     const card = buildCard(newPerson, orgClass);
     grid.insertBefore(card, addBtn);
+    scheduleRegroupDeptSections(); // 建設部：新規メンバーを所属課のグループへ入れる
     // Remove placeholder if present
     const ph = document.getElementById('ph-' + sectionId);
     if (ph) ph.remove();
@@ -7399,6 +7503,7 @@ function hideRetiredCards() {
     }
     if (isRetired) card.style.display = 'none';
   });
+  scheduleRegroupDeptSections(); // 建設部：退職者を隠した後の課の人数・見出しを更新
 }
 hideRetiredCards();
 
@@ -7700,6 +7805,7 @@ function confirmDelete() {
     const section = card.closest('.office-section');
     const officeNameForLog = section?.querySelector('.office-name')?.textContent?.trim() || '';
     card.remove();
+    scheduleRegroupDeptSections(); // 建設部：空になった課の見出しを消す
     // Update count
     if (section && grid) {
       const countEl = section.querySelector('.office-count');
@@ -8544,6 +8650,7 @@ function relocateCardsFromStorage() {
     // Move card
     const addBtn = targetGrid.querySelector('.add-member-btn');
     targetGrid.insertBefore(card, addBtn || null);
+    scheduleRegroupDeptSections(); // 建設部：移動先の課グループへ入れる／移動元の空の見出しを消す
 
     // Update counts for both sections
     [currentSection, targetSection].forEach(sec => {
