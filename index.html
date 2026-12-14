@@ -831,6 +831,16 @@
   .rel-modal-cancel { font-size: 12px; font-family: inherit; padding: 5px 14px; background: #f1f5f9; border: 1px solid var(--border); border-radius: 5px; cursor: pointer; color: var(--muted); }
   .rel-modal-save { font-size: 12px; font-family: inherit; padding: 5px 16px; background: var(--accent); border: none; border-radius: 5px; cursor: pointer; color: #fff; font-weight: 700; }
 
+  /* 「支店別 推移（全期間）」モーダルをそのままPDF出力（印刷）するための印刷用スタイル */
+  @media print {
+    body * { visibility: hidden; }
+    #branchTrendPrintArea, #branchTrendPrintArea * { visibility: visible; }
+    #branchTrendModal { position: absolute; left: 0; top: 0; background: #fff; display: block !important; }
+    #branchTrendPrintArea { position: absolute; left: 0; top: 0; width: 100%; max-width: 100%; max-height: none; overflow: visible; box-shadow: none; margin: 0; padding: 0; }
+    #branchTrendUpdatedTable, #branchTrendLoginTable { max-height: none !important; overflow: visible !important; }
+    .no-print { display: none !important; }
+    .print-only { display: block !important; }
+  }
 </style>
 <!-- Firebase SDK (compat version) -->
 <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
@@ -1258,11 +1268,15 @@ function _deterministicUid(seed) {
 
 <!-- 支店別 推移（全期間）モーダル：担当者別・今月の表示とは別画面で、支店単位の推移を表で確認する -->
 <div id="branchTrendModal" style="display:none;position:fixed;top:0;left:0;right:0;bottom:0;z-index:9000;background:rgba(0,0,0,.5);align-items:center;justify-content:center;">
-  <div style="background:#fff;border-radius:12px;padding:28px;width:100%;max-width:1000px;max-height:85vh;overflow-y:auto;overflow-x:hidden;box-shadow:0 20px 60px rgba(0,0,0,.3);margin:16px;box-sizing:border-box;">
-    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+  <div id="branchTrendPrintArea" style="background:#fff;border-radius:12px;padding:28px;width:100%;max-width:1000px;max-height:85vh;overflow-y:auto;overflow-x:hidden;box-shadow:0 20px 60px rgba(0,0,0,.3);margin:16px;box-sizing:border-box;">
+    <div class="no-print" style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
       <h3 style="margin:0;font-size:16px;color:var(--text)">📈 支店別 推移（全期間）</h3>
-      <button onclick="closeBranchTrendModal()" style="background:none;border:none;font-size:20px;cursor:pointer;color:var(--muted)">✕</button>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <button onclick="printBranchTrendModal()" style="font-size:12px;padding:5px 12px;border:1px solid var(--border);background:#f8fafc;color:var(--text);border-radius:6px;cursor:pointer;white-space:nowrap;">📄 PDFで出力</button>
+        <button onclick="closeBranchTrendModal()" style="background:none;border:none;font-size:20px;cursor:pointer;color:var(--muted)">✕</button>
+      </div>
     </div>
+    <h3 class="print-only" style="display:none;margin:0 0 4px;font-size:16px;color:var(--text)">📈 支店別 推移（全期間）</h3>
     <div id="branchTrendPeriodLabel" style="font-size:12px;color:var(--muted);margin-bottom:18px;"></div>
 
     <div style="font-size:13px;font-weight:700;color:var(--text);margin-bottom:8px;">支店別 更新人数の推移</div>
@@ -1842,7 +1856,6 @@ function _deterministicUid(seed) {
     <div style="margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
       <button onclick="openLoginStatsModal()" style="font-size:12px;padding:5px 12px;border:1px solid var(--border);background:#f8fafc;color:var(--text);border-radius:6px;cursor:pointer;white-space:nowrap;">📊 ログイン・利用状況</button>
       <button onclick="openBranchTrendModal()" style="font-size:12px;padding:5px 12px;border:1px solid var(--border);background:#f8fafc;color:var(--text);border-radius:6px;cursor:pointer;white-space:nowrap;">📈 支店別 推移（全期間）</button>
-      <button id="branchAdoptionReportBtn" onclick="exportBranchAdoptionReport()" style="font-size:12px;padding:5px 14px;border:1px solid #2563eb;background:#eff6ff;color:#1d4ed8;border-radius:6px;cursor:pointer;white-space:nowrap;font-weight:700;">🏢 支店向け浸透状況レポート（Excel）</button>
     </div>
   </div>
   <div style="padding:8px 16px;background:#f8fafc;border-bottom:1px solid var(--border);flex-shrink:0;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -6709,6 +6722,10 @@ function openBranchTrendModal() {
 function closeBranchTrendModal() {
   document.getElementById('branchTrendModal').style.display = 'none';
 }
+// 「支店別 推移（全期間）」の内容をそのまま印刷（PDFとして保存）する
+function printBranchTrendModal() {
+  window.print();
+}
 async function renderBranchTrendTables() {
   if (!isAdmin() || typeof db === 'undefined') return;
   const elU = document.getElementById('branchTrendUpdatedTable');
@@ -6744,82 +6761,6 @@ async function renderBranchTrendTables() {
 
 // ローンチ以降の浸透状況を、支店・部署単位の推移としてExcel出力する
 // （個人名は含めず、支店向けに配布しても問題ない集計レベルに留める）
-async function exportBranchAdoptionReport() {
-  if (!isAdmin() || typeof db === 'undefined') return;
-  if (typeof XLSX === 'undefined') {
-    alert('Excel出力用ライブラリの読み込みに失敗しました。通信環境をご確認のうえ、画面を再読み込みしてください。');
-    return;
-  }
-  const btn = document.getElementById('branchAdoptionReportBtn');
-  const origLabel = btn ? btn.textContent : '';
-  if (btn) { btn.disabled = true; btn.textContent = '⏳ 生成中…'; }
-  try {
-    const { monthKeys, allBranches, accountsOfBranch, stats, users } = await _computeBranchTrendData(true);
-    const latestMk = monthKeys[monthKeys.length - 1];
-    const firstMk = monthKeys[0];
-    const totalAccounts = Object.keys(users).length;
-
-    // ---------- サマリー ----------
-    const totalUpdatedLatest = allBranches.reduce((s, b) => s + stats[b][latestMk].updated.size, 0);
-    const totalUpdatedFirst = allBranches.reduce((s, b) => s + stats[b][firstMk].updated.size, 0);
-    const cumulativePeople = new Set();
-    monthKeys.forEach(mk => allBranches.forEach(b => stats[b][mk].updated.forEach(p => cumulativePeople.add(p))));
-    const trendArrow = totalUpdatedLatest > totalUpdatedFirst ? '↑ 増加傾向'
-      : totalUpdatedLatest < totalUpdatedFirst ? '↓ 減少傾向' : '→ 横ばい';
-
-    const summaryRows = [
-      { '項目': '集計対象期間', '値': monthKeys.map(_reportMonthLabel).join('〜') },
-      { '項目': '登録アカウント数', '値': totalAccounts },
-      { '項目': '集計対象支店・部署数', '値': allBranches.length },
-      { '項目': `全社の更新人数推移（${_reportMonthLabel(firstMk)}→${_reportMonthLabel(latestMk)}）`, '値': `${totalUpdatedFirst}人 → ${totalUpdatedLatest}人（${trendArrow}）` },
-      { '項目': '累計データ蓄積人数（期間中に一度でも経歴等が更新された、のべ重複なし人数）', '値': `${cumulativePeople.size}人` },
-      { '項目': '※注記', '値': 'ログ計測開始前の月は実績0件として表示されます。ログイン日数は土日・日本の祝日を除いた平日のみを対象に、支店内のユーザー数で割った一人当たり平均値です。' }
-    ];
-
-    // ---------- 支店別 月次推移（更新人数／一人当たり平日ログイン数） ----------
-    const { trendUpdatedRows, trendLoginRows } = _buildBranchTrendRows({ monthKeys, allBranches, accountsOfBranch, stats });
-
-    // ---------- 所見（自動生成） ----------
-    const notes = [];
-    const zeroAllMonths = allBranches.filter(b => monthKeys.every(mk => stats[b][mk].updated.size === 0 && stats[b][mk].bizLoginSum === 0));
-    const growingBranches = allBranches.filter(b => stats[b][latestMk].updated.size > stats[b][firstMk].updated.size);
-    const decliningBranches = allBranches.filter(b => stats[b][latestMk].updated.size < stats[b][firstMk].updated.size && stats[b][firstMk].updated.size > 0);
-    const neverUpdatedButLogin = allBranches.filter(b => monthKeys.every(mk => stats[b][mk].updated.size === 0) && monthKeys.some(mk => stats[b][mk].bizLoginSum > 0));
-
-    notes.push({ '所見': `全社の更新人数は${_reportMonthLabel(firstMk)}の${totalUpdatedFirst}人から${_reportMonthLabel(latestMk)}の${totalUpdatedLatest}人（${trendArrow}）。累計で${cumulativePeople.size}人分のデータが蓄積されている。` });
-    if (zeroAllMonths.length) notes.push({ '所見': `集計期間中、ログイン・更新とも実績が確認できない支店・部署：${zeroAllMonths.join('、')}。周知・案内が届いているか確認が必要と考えられる。` });
-    if (neverUpdatedButLogin.length) notes.push({ '所見': `ログインはあるが期間中一度も更新実績がない支店・部署：${neverUpdatedButLogin.join('、')}。入力方法の案内やハードルの見直しが有効な可能性がある。` });
-    if (growingBranches.length) notes.push({ '所見': `${_reportMonthLabel(firstMk)}と比べて更新人数が増えている支店・部署：${growingBranches.join('、')}。` });
-    if (decliningBranches.length) notes.push({ '所見': `${_reportMonthLabel(firstMk)}と比べて更新人数が減っている支店・部署：${decliningBranches.join('、')}。` });
-    notes.push({ '所見': '※上記は機械的な集計からの気づきの叩き台です。実際の報告・改善提案は各支店の事情も踏まえてご確認ください。' });
-
-    // ---------- Excel化 ----------
-    const wb = XLSX.utils.book_new();
-    const sSummary = XLSX.utils.json_to_sheet(summaryRows, { skipHeader: true });
-    sSummary['!cols'] = [{ wch: 48 }, { wch: 40 }];
-    XLSX.utils.book_append_sheet(wb, sSummary, 'サマリー');
-
-    const sTrendU = XLSX.utils.json_to_sheet(trendUpdatedRows);
-    sTrendU['!cols'] = [{ wch: 18 }, { wch: 10 }, ...monthKeys.map(() => ({ wch: 12 })), { wch: 8 }];
-    XLSX.utils.book_append_sheet(wb, sTrendU, '支店別推移（更新人数）');
-
-    const sTrendL = XLSX.utils.json_to_sheet(trendLoginRows);
-    sTrendL['!cols'] = [{ wch: 18 }, { wch: 10 }, ...monthKeys.map(() => ({ wch: 12 })), { wch: 8 }];
-    XLSX.utils.book_append_sheet(wb, sTrendL, '支店別推移（平日ログイン数_人当たり）');
-
-    const sNotes = XLSX.utils.json_to_sheet(notes);
-    sNotes['!cols'] = [{ wch: 90 }];
-    XLSX.utils.book_append_sheet(wb, sNotes, '所見（自動生成）');
-
-    XLSX.writeFile(wb, `支店向け浸透状況レポート_${firstMk}〜${latestMk}.xlsx`);
-  } catch (e) {
-    console.error(e);
-    alert('レポートの生成に失敗しました');
-  } finally {
-    if (btn) { btn.disabled = false; btn.textContent = origLabel; }
-  }
-}
-
 function openLoginStatsModal() {
   if (!isAdmin()) return;
   document.getElementById('loginStatsModal').style.display = 'flex';
