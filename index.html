@@ -466,13 +466,15 @@
   .history-editor { display: none; margin-top: 8px; }
   .history-editor.open { display: block; }
   .editor-header-wrap { overflow-x: auto; }
-  .editor-header,.editor-row { display: grid; grid-template-columns: 16px 134px 80px 1.5fr 1.1fr 1.3fr 46px; gap: 6px; margin-bottom: 5px; align-items: center; min-width: 560px; }
+  .editor-header,.editor-row { display: grid; grid-template-columns: 16px 130px 130px 1.5fr 1.1fr 1.3fr 46px; gap: 6px; margin-bottom: 5px; align-items: center; min-width: 620px; }
   .dept-group-hdr { grid-column: 1 / -1; display: flex; align-items: baseline; gap: 8px; margin-top: 6px; padding: 4px 10px; font-size: 12px; font-weight: 700; color: var(--accent-dark); background: var(--accent-light); border-left: 3px solid var(--accent); border-radius: 3px; }
   .dept-group-hdr:first-child { margin-top: 0; }
   .dept-group-count { font-size: 11px; font-weight: 600; color: var(--muted); }
-  .editor-row .start-wrap { display: flex; gap: 3px; min-width: 0; }
-  .editor-row .start-wrap .sel-start { flex: 1; min-width: 0; }
-  .editor-row .start-wrap .sel-start-month { flex: none; width: 48px; padding-left: 3px; padding-right: 2px; }
+  .editor-row .ym-wrap { display: flex; gap: 3px; min-width: 0; }
+  .editor-row .ym-wrap .sel-start, .editor-row .ym-wrap .sel-end { flex: 1; min-width: 0; }
+  .editor-row .ym-wrap .sel-start-month, .editor-row .ym-wrap .sel-end-month { flex: none; width: 52px; padding-left: 3px; padding-right: 2px; }
+  /* 基本（着任4月／離任3月）以外の月が選ばれているときは目立たせる */
+  .editor-row .ym-wrap select.month-custom { background: #fff7ed; border-color: #f59e0b; font-weight: 700; }
   .editor-header span { font-size: 9px; color: var(--muted); font-weight: 700; text-transform: uppercase; letter-spacing: .06em; }
   .editor-row select,.editor-row input { font-size: 12px; font-family: inherit; padding: 5px 6px; border: 1px solid var(--border); border-radius: 4px; background: #fff; color: var(--text); width: 100%; outline: none; }
   .editor-row select:focus,.editor-row input:focus { border-color: var(--accent); }
@@ -1926,10 +1928,25 @@ function genYearOptions(isEnd=false) {
 }
 const YEAR_OPTIONS = genYearOptions(false);
 const YEAR_OPTIONS_END = genYearOptions(true);
-// 着任月（任意）の選択肢。年コード（R7など）はその年の4月着任を基準にした暦年なので、月はそのまま1〜12月。
-// 未選択（空）は従来どおり4月着任として扱う
-const START_MONTH_OPTIONS = '<option value="">月</option>' +
-  [1,2,3,4,5,6,7,8,9,10,11,12].map(m => `<option value="${m}">${m}月</option>`).join('');
+// 着任月・離任月（任意）の選択肢。年コード（R7など）はその年の4月着任／3月離任を基準にした暦年。
+// 基本の月（着任4月／離任3月）は値を空にしておき、選んだときは何も保存しない。
+// 基本以外の月が選ばれたときだけ startMonth / endMonth として保存する。
+function monthOptionsHtml(defaultMonth) {
+  return [1,2,3,4,5,6,7,8,9,10,11,12].map(m =>
+    `<option value="${m === defaultMonth ? '' : m}">${m}月</option>`).join('');
+}
+const START_MONTH_OPTIONS = monthOptionsHtml(4);
+const END_MONTH_OPTIONS = monthOptionsHtml(3);
+// 保存済みの月（基本の月・不正値は無視）を、月選択欄にセットする値へ変換
+function _monthSelValue(m, defaultMonth) {
+  const n = parseInt(m, 10);
+  return (n >= 1 && n <= 12 && n !== defaultMonth) ? String(n) : '';
+}
+// 年が「R◯／H◯」のときだけ月が意味を持つ。それ以外（現在・未特定など）は月欄を無効にする
+function _validMonth(m, yearCode, defaultMonth) {
+  const n = parseInt(m, 10);
+  return (/^[RH]\d+$/.test(yearCode || '') && n >= 1 && n <= 12 && n !== defaultMonth) ? n : 0;
+}
 
 
 function toggleOrg(id) { document.getElementById(id).classList.toggle('collapsed'); }
@@ -3439,6 +3456,7 @@ function resolveDisplayInfo(person, orgClass) {
   let _displayRole = person.current_role;
   let _displayDept = person.current_dept;
   let _latestEndYear = undefined;
+  let _latestEndMonth = 3;
   let _hasSaved = false;
   try {
     _hasSaved = !!(_uid && histGet('hist_uid_'+_uid))
@@ -3460,6 +3478,7 @@ function resolveDisplayInfo(person, orgClass) {
     if (_latest) {
       if (_latest.endYear && _latest.endYear !== '現在' && _latest.endYear !== '') {
         _displayYear = _latest.endYear;
+        _latestEndMonth = _validMonth(_latest.endMonth, _latest.endYear, 0) || 3;
       } else if (_latest.endYear === '現在') {
         _displayYear = getCurrentYearCode();
       } else {
@@ -3470,7 +3489,7 @@ function resolveDisplayInfo(person, orgClass) {
       _latestEndYear = _latest.endYear;
     }
   }
-  return { role: _displayRole, year: _displayYear, dept: _displayDept, hasSaved: _hasSaved, latestEndYear: _latestEndYear, hist };
+  return { role: _displayRole, year: _displayYear, dept: _displayDept, hasSaved: _hasSaved, latestEndYear: _latestEndYear, latestEndMonth: _latestEndMonth, hist };
 }
 
 function buildCard(person, orgClass, sectionId, idx) {
@@ -3500,7 +3519,7 @@ function buildCard(person, orgClass, sectionId, idx) {
   // _latestはif(_hasSaved)ブロック内で定義されるため、スコープ外用に変数を用意
   const _badgeLabel = (typeof _latestEndYear !== 'undefined' && (_latestEndYear === '現在' || _latestEndYear === ''))
     ? getCurrentYearMonthCode()
-    : _displayYear + '.3';
+    : _displayYear + '.' + (_resolved.latestEndMonth || 3);
   const badge = `<span class="ybadge ybadge-${_displayYear}">${_badgeLabel}</span>`;
   // hasSaved=trueで role が空欄 → 空欄表示。hasSaved=falseで_displayRole未設定→（不掲載）
   const roleHTML = (_hasSaved && _displayRole === '') || (!_hasSaved && !_displayRole)
@@ -3566,7 +3585,7 @@ function buildCard(person, orgClass, sectionId, idx) {
             value="${(()=>{try{const e=profileGet('edu', person.name, person.uid||'');if(e)return JSON.parse(e).dept||'';return '';}catch(e){return ''}})()}">
         </div>
         <div class="editor-header-wrap">
-          <div class="editor-header"><span></span><span>着任（月は任意）</span><span>離任</span><span>事務所</span><span>所属課</span><span>役職</span><span></span></div>
+          <div class="editor-header"><span></span><span>着任（基本4月）</span><span>離任（基本3月）</span><span>事務所</span><span>所属課</span><span>役職</span><span></span></div>
           <div class="editor-rows" id="erows-${cardId}"></div>
         </div>
         <div class="editor-actions">
@@ -3641,14 +3660,13 @@ function renderTimeline(history) {
     // 着任ラベル
     const _dispYear = y => y === 'R1' ? 'H31' : y;
     // 着任月（任意）。未入力は従来どおり4月
-    const _sm = parseInt(h.startMonth, 10);
-    const _hasSm = _sm >= 1 && _sm <= 12 && /^[RH]\d+$/.test(h.year || '');
-    const startLabel = (h.year && h.year !== '未特定') ? _dispYear(h.year) + '年' + (_hasSm ? _sm : 4) + '月〜' : '<span style="color:#dc2626;font-weight:600;">未特定</span>〜';
+    const _sm = _validMonth(h.startMonth, h.year, 0) || 4;
+    const startLabel = (h.year && h.year !== '未特定') ? _dispYear(h.year) + '年' + _sm + '月〜' : '<span style="color:#dc2626;font-weight:600;">未特定</span>〜';
 
     // 離任ラベル
     let periodEndStr = '';
     if (h.endYear && h.endYear !== '' && h.endYear !== '未特定') {
-      periodEndStr = h.endYear === '現在' ? '現在' : _dispYear(h.endYear) + '年3月';
+      periodEndStr = h.endYear === '現在' ? '現在' : _dispYear(h.endYear) + '年' + (_validMonth(h.endMonth, h.endYear, 0) || 3) + '月';
     } else {
       periodEndStr = '<span style="color:#dc2626;font-weight:600;">未特定</span>';
     }
@@ -3855,6 +3873,19 @@ function _updateDeleteSelectedBtn(container) {
   }
 }
 
+// 月選択欄の状態を整える：年が「R◯／H◯」以外なら月欄を無効化（値は基本に戻す）、
+// 基本以外の月が選ばれていれば色を変えて目立たせる
+function _syncRowMonthSelects(row) {
+  [['.sel-start', '.sel-start-month'], ['.sel-end', '.sel-end-month']].forEach(([ys, ms]) => {
+    const y = row.querySelector(ys), m = row.querySelector(ms);
+    if (!y || !m) return;
+    const ok = /^[RH]\d+$/.test(y.value);
+    if (!ok) m.value = '';
+    m.disabled = !ok;
+    m.classList.toggle('month-custom', ok && m.value !== '');
+  });
+}
+
 function addEditorRow(cardId,data,e,insertAfterEl) {
   e&&e.stopPropagation();
   const rows=document.getElementById('erows-'+cardId);
@@ -3864,11 +3895,14 @@ function addEditorRow(cardId,data,e,insertAfterEl) {
   row.style.cursor = 'default';
   row.innerHTML=`
     <span class="drag-handle" title="ドラッグして並び替え" style="cursor:grab;color:#cbd5e1;font-size:12px;user-select:none;text-align:center;">⠿</span>
-    <div class="start-wrap">
+    <div class="ym-wrap">
       <select class="sel-start">${YEAR_OPTIONS}</select>
-      <select class="sel-start-month" title="着任月（任意）。未選択の場合は4月着任として扱います">${START_MONTH_OPTIONS}</select>
+      <select class="sel-start-month" title="着任月。基本は4月です。別の月に着任した場合のみ変更してください">${START_MONTH_OPTIONS}</select>
     </div>
-    <select class="sel-end">${YEAR_OPTIONS_END}</select>
+    <div class="ym-wrap">
+      <select class="sel-end">${YEAR_OPTIONS_END}</select>
+      <select class="sel-end-month" title="離任月。基本は3月です。別の月に離任した場合のみ変更してください">${END_MONTH_OPTIONS}</select>
+    </div>
     <div style="position:relative;">
       <input type="text" class="office-input" placeholder="事務所名" list="officeNameOptions" autocomplete="off" value="${(data?.office||'')}" oninput="checkOfficeNameKnown(this)" style="padding-right:20px;box-sizing:border-box;">
       <span class="office-name-warn" title="この事務所名は現在の事務所名一覧に見つかりません（表記ゆれ、または廃止済みの古い事務所名の可能性があります）" style="display:none;position:absolute;right:4px;top:50%;transform:translateY(-50%);font-size:12px;cursor:help;">⚠️</span>
@@ -3879,9 +3913,17 @@ function addEditorRow(cardId,data,e,insertAfterEl) {
       <button class="del-row" onclick="this.closest('.editor-row').remove();event.stopPropagation();" title="削除">×</button>
       <button onclick="addEditorRow('${cardId}',null,event,this.closest('.editor-row'))" style="width:18px;height:18px;border:none;background:#dbeafe;border-radius:3px;color:#3b82f6;cursor:pointer;font-size:13px;line-height:1;padding:0;display:flex;align-items:center;justify-content:center;" title="この行の下に追加">＋</button>
     </div>`;
+  // 年の選択肢は月欄と重複しないよう「R8年4月」→「R8年」と表示する（保存される値は変わらない）
+  row.querySelectorAll('.sel-start option, .sel-end option').forEach(o => { o.textContent = o.textContent.replace(/年[34]月$/, '年'); });
   row.querySelector('.sel-start').value = data?.year ?? '未特定';
-  row.querySelector('.sel-start-month').value = data?.startMonth ? String(data.startMonth) : '';
   row.querySelector('.sel-end').value = data?.endYear || '未特定';
+  row.querySelector('.sel-start-month').value = _monthSelValue(data?.startMonth, 4);
+  row.querySelector('.sel-end-month').value = _monthSelValue(data?.endMonth, 3);
+  _syncRowMonthSelects(row);
+  row.querySelector('.sel-start').addEventListener('change', () => _syncRowMonthSelects(row));
+  row.querySelector('.sel-end').addEventListener('change', () => _syncRowMonthSelects(row));
+  row.querySelector('.sel-start-month').addEventListener('change', () => _syncRowMonthSelects(row));
+  row.querySelector('.sel-end-month').addEventListener('change', () => _syncRowMonthSelects(row));
   checkOfficeNameKnown(row.querySelector('.office-input')); // 既存データ読み込み時にも表記ゆれ等をその場で表示
   _setupRowDrag(row);
   if (insertAfterEl && insertAfterEl.parentNode === rows) {
@@ -3910,9 +3952,11 @@ function saveHistory(cardId,e) {
       dept: inDept.value.trim(),
       role: inRole.value.trim()
     };
-    // 着任月（任意）。年度（R◯/H◯）が選ばれていて、月が選択されている場合のみ保存する
-    const _sm = parseInt(row.querySelector('.sel-start-month')?.value, 10);
-    if (/^[RH]\d+$/.test(entry.year) && _sm >= 1 && _sm <= 12) entry.startMonth = _sm;
+    // 着任月・離任月（任意）。基本（着任4月／離任3月）と違う月が選ばれているときだけ保存する
+    const _sm = _validMonth(row.querySelector('.sel-start-month')?.value, entry.year, 4);
+    if (_sm) entry.startMonth = _sm;
+    const _em = _validMonth(row.querySelector('.sel-end-month')?.value, entry.endYear, 3);
+    if (_em) entry.endMonth = _em;
     history.push(entry);
   });
   // 表示は新→古順（prependで先頭に積まれている）なので、reverseして古→新順で保存
@@ -4090,7 +4134,7 @@ function applyHistoryToCardDOM(card, history, opts) {
       const badgeClass = 'ybadge ybadge-' + displayYr;
       const _savedBadgeLabel = displayYr === getCurrentYearCode()
         ? getCurrentYearMonthCode()
-        : displayYr + '.3';
+        : displayYr + '.' + ((latest.endYear && latest.endYear !== '現在' && latest.endYear !== '') ? (_validMonth(latest.endMonth, latest.endYear, 0) || 3) : 3);
       roleEl.innerHTML = `${role} <span class="${badgeClass}">${_savedBadgeLabel}</span>`;
       roleEl.style.color = '';
     }
